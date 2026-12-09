@@ -1,7 +1,7 @@
 """Update Now and Auto Update must exit immediately after a successful
 installer launch so Setup can replace the running FFM.exe.
 
-ShellExecuteW is mocked; os._exit is mocked so the test process stays alive.
+ShellExecuteW is mocked; updater._exit_now is mocked so the test process stays alive.
 """
 import ctypes
 
@@ -49,7 +49,7 @@ def _patch_shell(monkeypatch, result=42):
 
 def _patch_exit(monkeypatch, module):
     exited = []
-    monkeypatch.setattr(module.os, "_exit", lambda code: exited.append(code))
+    monkeypatch.setattr(module, "_exit_now", lambda code: exited.append(code))
     return exited
 
 
@@ -128,7 +128,7 @@ def test_download_update_aborts_tiny_file_without_launch(tmp_path, monkeypatch):
 
 def test_perform_silent_update_exits_on_launch_success(tmp_path, monkeypatch):
     monkeypatch.setenv("TEMP", str(tmp_path))
-    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: _BodyResp(b"installer"))
+    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: _StreamResp(b"x" * 120000))
     calls = _patch_shell(monkeypatch, result=42)
     exited = _patch_exit(monkeypatch, updater)
 
@@ -142,7 +142,7 @@ def test_perform_silent_update_exits_on_launch_success(tmp_path, monkeypatch):
 
 def test_perform_silent_update_no_exit_on_launch_failure(tmp_path, monkeypatch):
     monkeypatch.setenv("TEMP", str(tmp_path))
-    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: _BodyResp(b"installer"))
+    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: _StreamResp(b"x" * 120000))
     _patch_shell(monkeypatch, result=31)
     exited = _patch_exit(monkeypatch, updater)
 
@@ -186,3 +186,19 @@ def test_trigger_manual_update_stays_alive_on_failure(monkeypatch):
     assert exited == []
     assert slept == []
     assert a._update_progress == -1
+
+
+def test_exit_now_terminates_before_os_exit(monkeypatch):
+    calls = []
+
+    class _K32:
+        def GetCurrentProcess(self):
+            return -1
+
+        def TerminateProcess(self, handle, code):
+            calls.append(("terminate", handle, code))
+
+    monkeypatch.setattr(ctypes.windll, "kernel32", _K32())
+    monkeypatch.setattr(updater.os, "_exit", lambda code: calls.append(("os_exit", code)))
+    updater._exit_now(0)
+    assert calls == [("terminate", -1, 0), ("os_exit", 0)]

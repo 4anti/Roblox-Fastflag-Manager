@@ -3,7 +3,7 @@
 
 #define MyAppName "Roblox FFlag Manager"
 ; Kept in sync with version.json by scripts/update_version.py at release time.
-#define MyAppVersion "4.3.0"
+#define MyAppVersion "4.3.1"
 #define MyAppPublisher "4anti"
 #define MyAppURL "https://github.com/4anti/Roblox-Fastflag-Manager"
 #define MyAppExeName "FFM.exe"
@@ -39,7 +39,9 @@ WizardStyle=modern
 ; --- CRITICAL ONE-CLICK FEATURES ---
 ; Close the app automatically if it's running before installing/uninstalling
 CloseApplications=yes
-AppMutex=FFlagManager_SingleInstance_Mutex
+; No AppMutex: under /SUPPRESSMSGBOXES its "FFM is running" prompt silently
+; answers Cancel, which aborted in-app updates while the old FFM was still
+; exiting. WaitForFFMToClose in [Code] waits for it instead.
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -79,6 +81,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait
 
 [Code]
+const
+  FFMMutex = 'FFlagManager_SingleInstance_Mutex';
+  CloseWaitSteps = 30; { x 500 ms = 15 s }
+
 var
   RemoveSettings: Boolean;
   RemovePresets: Boolean;
@@ -91,6 +97,45 @@ var
   OrigPageName, OrigPageDesc: String;
   OrigCancelEnabled: Boolean;
   OrigCancelModal: Integer;
+
+{ The in-app updater starts Setup silently and exits right away, so in silent
+  mode give that exit time, then force-close a stuck FFM. Interactive runs ask
+  the user, like AppMutex did. False means: do not continue. Uninstall relies
+  on CloseApplications (Restart Manager) instead. }
+function WaitForFFMToClose(const Silent: Boolean): Boolean;
+var
+  I, RC: Integer;
+begin
+  Result := True;
+  if Silent then
+  begin
+    for I := 1 to CloseWaitSteps do
+    begin
+      if not CheckForMutexes(FFMMutex) then
+        Exit;
+      Sleep(500);
+    end;
+    Log('FFM still running after wait; closing it.');
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#MyAppExeName}', '',
+      SW_HIDE, ewWaitUntilTerminated, RC);
+    Sleep(1000);
+    Exit;
+  end;
+  while CheckForMutexes(FFMMutex) do
+    if MsgBox('Roblox FFlag Manager is currently running.' + #13#10 + #13#10 +
+              'Close it, then click OK to continue, or Cancel to exit.',
+              mbError, MB_OKCANCEL) <> IDOK then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := WaitForFFMToClose(WizardSilent);
+end;
+
 
 procedure TryDeleteFile(const Path: String);
 begin

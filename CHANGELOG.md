@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.1] - 2026-12-09
+
+### Fixed
+
+- **In-app update did nothing (4.2 → 4.3):** the installer quit silently when it
+  started while the old FFM was still closing. It now waits up to 15 seconds for
+  FFM to exit, closes it if it is stuck, and then installs. FFM also exits right
+  away after starting the installer.
+- **Safer updater:** the downloaded installer is checked against the release's
+  size and SHA-256 before it runs (a cut-off or wrong download is rejected and
+  nothing closes). The installer writes a log, and on the next start FFM reports
+  whether the update installed and, if not, why. Auto Update stops after two
+  failed tries of the same version and offers it in Settings instead, so a broken
+  installer can never make FFM close itself on every launch. Unreadable version
+  tags are no longer treated as updates, and two downloads can't run at once.
+  The result now shows in the app too: a notice after restart, a note on the
+  Settings → Updates card when an install failed, and the real reason when
+  Update Now fails.
+- **Update check works when GitHub's API limit is hit:** GitHub allows only 60
+  API requests per hour per internet connection; past that the check failed.
+  FFM now falls back to github.com's release page, and retries after 1 minute
+  (not 10) when a check could not be completed.
+- **Play from the browser no longer refuses to start Roblox** when the launch
+  build lives in a Bloxstrap/Fishstrap folder. If flags really cannot be written,
+  a message now explains why Roblox did not open.
+- **Offsets from a different Roblox build are never reused** when the running
+  build cannot be identified; FFM rescans instead.
+- A failed pre-join Roblox update no longer removes the installed build it then
+  launches.
+
 ## [4.3.0] - 2026-12-09
 
 ### Added

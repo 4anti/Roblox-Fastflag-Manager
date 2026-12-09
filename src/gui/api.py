@@ -5,7 +5,7 @@ import threading
 import ctypes
 from ctypes import wintypes
 import webview
-from src.utils.updater import check_for_updates, perform_silent_update, get_current_version, apply_staged_update, download_update
+from src.utils.updater import check_for_updates, perform_silent_update, get_current_version, apply_staged_update, download_update, reconcile_pending_update, auto_update_allowed, update_status
 from src.utils.logger import log, get_logs, get_logs_since
 from src.utils.config import Config
 from src.utils.helpers import infer_type, infer_type_from_name, clean_flag_name, get_flag_prefix, get_default_value, strip_bogus_dflag_prefix, heal_dflag_flag_names
@@ -504,12 +504,17 @@ class Api:
 
     def _update_loop(self):
         """Background thread: Check for updates periodically."""
+        try:
+            reconcile_pending_update()
+        except Exception as e:
+            log(f"[!] Update result check failed: {e}", (255, 200, 100))
         while True:
             try:
                 has_update, exe_url, remote_version, changelog = check_for_updates()
                 if has_update:
                     if exe_url:
-                        if self.settings.get('auto_update', False):
+                        if (self.settings.get('auto_update', False)
+                                and auto_update_allowed(remote_version)):
                             # Auto mode: download and install silently
                             if perform_silent_update(exe_url, remote_version):
                                 self.update_ready = True
@@ -526,8 +531,10 @@ class Api:
             except Exception as e:
                 log(f"[!] Background update loop error: {e}", (255, 100, 100))
             
-            # Sleep for 10 minutes
-            time.sleep(600)
+            # 10 minutes after a completed check; 1 minute after a failed one
+            # (e.g. a startup network timeout) so an update isn't missed for long.
+            from src.utils import updater as _updater_mod
+            time.sleep(600 if _updater_mod.LAST_CHECK_OK else 60)
 
     def _init_offsets(self):
         """Background thread: load flag offsets without blocking UI."""
@@ -2571,12 +2578,18 @@ class Api:
                 'available': True,
                 'version': self._pending_update['version'],
                 'changelog': self._pending_update['changelog'],
-                'current': get_current_version()
+                'current': get_current_version(),
+                # Auto Update gave up on this version: show it in Settings.
+                'auto_blocked': not auto_update_allowed(self._pending_update['version']),
             }
         return {
             'available': False,
             'current': get_current_version()
         }
+
+    def get_update_status(self):
+        """How the last install ended and why the last download failed."""
+        return update_status()
 
     def get_update_progress(self):
         """Return download progress (0-100) for the frontend overlay."""

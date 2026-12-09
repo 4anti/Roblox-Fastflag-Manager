@@ -6115,6 +6115,20 @@
                                 "
                             >
                                 <div
+                                    id="update-status-note"
+                                    role="status"
+                                    style="
+                                        display: none;
+                                        margin-bottom: 12px;
+                                        padding: 8px 10px;
+                                        border-radius: 8px;
+                                        border: 1px solid var(--error);
+                                        color: var(--error);
+                                        font-size: 11.5px;
+                                        line-height: 1.4;
+                                    "
+                                ></div>
+                                <div
                                     style="
                                         display: flex;
                                         align-items: center;
@@ -10252,7 +10266,9 @@
                     ).checked;
                     const section = document.getElementById("update-section");
 
-                    if (info.available && !isAuto) {
+                    // Auto Update stops after repeated failed installs of a
+                    // version; then it is offered here like manual mode.
+                    if (info.available && (!isAuto || info.auto_blocked)) {
                         document.getElementById(
                             "update-current-ver",
                         ).textContent = "v" + info.current;
@@ -10283,7 +10299,63 @@
                 } catch (e) {
                     console.error(e);
                 }
+                refreshUpdateStatus();
                 setTimeout(checkPendingUpdate, 60000); // Check again every 60s (backend only hits API every 10 mins)
+            }
+
+            // How the last installer run ended (the backend reads it from the
+            // install record + Setup log at startup). Shown once as a notice,
+            // and a failure stays visible on the Updates card.
+            let updateResultShown = false;
+            let updateStatusTries = 0;
+            async function refreshUpdateStatus() {
+                try {
+                    const st = await pywebview.api.get_update_status();
+                    const r = st && st.result;
+                    const note = document.getElementById("update-status-note");
+                    if (r && r.state === "failed") {
+                        note.textContent =
+                            "Last update to v" + r.version +
+                            " did not install (try " + r.attempts + "). " +
+                            (r.reason || "");
+                        note.style.display = "block";
+                    } else {
+                        note.style.display = "none";
+                    }
+                    if (r && !updateResultShown) {
+                        updateResultShown = true;
+                        showUpdateNotice(
+                            r.state === "installed"
+                                ? "Updated to v" + r.version + " successfully."
+                                : "Update to v" + r.version +
+                                  " did not install. Details in Settings → Updates.",
+                            r.state === "installed",
+                        );
+                    } else if (!r && !updateResultShown && updateStatusTries < 5) {
+                        // The startup check may not have run yet.
+                        updateStatusTries += 1;
+                        setTimeout(refreshUpdateStatus, 3000);
+                    }
+                } catch (e) {
+                    console.error(e);
+                }
+            }
+
+            function showUpdateNotice(text, ok) {
+                const el = document.createElement("div");
+                el.setAttribute("role", "status");
+                el.textContent = text;
+                el.style.cssText =
+                    "position:fixed;right:20px;bottom:20px;z-index:10000;" +
+                    "max-width:360px;padding:12px 16px;border-radius:10px;" +
+                    "font-size:12.5px;line-height:1.4;cursor:pointer;" +
+                    "background:var(--bg-card);color:var(--text);" +
+                    "box-shadow:0 6px 20px rgba(0,0,0,0.35);" +
+                    "border:1px solid " + (ok ? "var(--success)" : "var(--error)");
+                el.title = "Click to dismiss";
+                el.onclick = () => el.remove();
+                document.body.appendChild(el);
+                setTimeout(() => el.remove(), 10000);
             }
 
             async function triggerUpdate() {
@@ -10315,6 +10387,12 @@
                             title.textContent = "Update Failed";
                             title.style.color = "var(--error)";
                             sub.textContent = "Check logs for details.";
+                            pywebview.api
+                                .get_update_status()
+                                .then((st) => {
+                                    if (st && st.error) sub.textContent = st.error;
+                                })
+                                .catch(() => {});
                             bar.style.background = "var(--error)";
                             percentTxt.textContent = "Error";
                             setTimeout(() => {
@@ -10323,7 +10401,7 @@
                                     () => (overlay.style.display = "none"),
                                     500,
                                 );
-                            }, 3000);
+                            }, 6000);
                         } else if (p >= 100) {
                             clearInterval(pollProgress);
                             title.textContent = "Launching Installer";
