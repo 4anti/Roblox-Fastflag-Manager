@@ -1472,6 +1472,9 @@
             .rvc-card.settled .rvc-refresh {
                 display: inline-flex;
             }
+            .rvc-card.busy .rvc-refresh {
+                display: none;
+            }
             /* keep the result text clear of the pinned button */
             .rvc-card.settled .rvc-result {
                 padding-right: 40px;
@@ -3835,6 +3838,181 @@
             .settings-card .settings-row:last-child {
                 border-bottom: none;
             }
+            /* The Dumper panel stacks eight status rows, so it reads better
+               tighter than a normal settings card. */
+            #dumper-view .settings-card .settings-row {
+                padding: 7px 2px;
+            }
+            #dumper-view .settings-value {
+                font-size: 11px;
+            }
+            /* The Actions card is a short list of controls, not settings rows:
+               one accent button marks the next step and the rest recede. */
+            #dumper-view .dumper-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+                padding: 12px 2px;
+                border-bottom: 1px solid var(--border);
+            }
+            #dumper-view .dumper-line {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                padding: 10px 2px;
+                border-bottom: 1px solid var(--border);
+            }
+            #dumper-view .dumper-line .settings-label {
+                min-width: 150px;
+            }
+            #dumper-view .dumper-chips {
+                display: flex;
+                gap: 6px;
+                flex-wrap: wrap;
+            }
+            #dumper-view .dumper-slider {
+                flex: 1;
+                min-width: 120px;
+                accent-color: var(--accent);
+            }
+            #dumper-view .dumper-keep-val {
+                min-width: 18px;
+                text-align: right;
+            }
+            #dumper-view .dumper-diag {
+                border-bottom: none;
+                opacity: 0.75;
+            }
+            .cm-default-val {
+                margin-left: auto;
+                font-family: var(--font-mono);
+                font-size: 11px;
+                color: var(--text-dark);
+                max-width: 160px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .cm-default-val.is-guess {
+                font-style: italic;
+                opacity: 0.7;
+            }
+            /* The scan card borrows the version checker's shell, and adds
+               a big live counter plus the rolling list of what it is reading
+               right now. */
+            #dumper-view .dsc-card {
+                margin-bottom: 4px;
+            }
+
+            /* The version checker's greys are too dark for a card this busy,
+               so the Dumper's copy sits one step brighter. */
+            #dumper-view .dsc-card .rvc-headline { color: var(--text); }
+            #dumper-view .dsc-card .rvc-label { color: var(--text-dim); }
+            #dumper-view .dsc-card .rvc-row.running .rvc-label,
+            #dumper-view .dsc-card .rvc-row.ok .rvc-label { color: var(--text); }
+            #dumper-view .dsc-card .rvc-value { color: var(--text-dim); }
+            #dumper-view .dsc-card .rvc-prog-track {
+                height: 4px;
+                background: color-mix(in srgb, var(--border) 70%, transparent);
+            }
+            #dumper-view .dsc-card .rvc-prog-fill {
+                background: linear-gradient(90deg, #34d399, #22d3ee, #818cf8);
+                box-shadow: 0 0 9px color-mix(in srgb, #22d3ee 60%, transparent);
+            }
+
+            /* Landing the finished state: the rows close one by one, a light
+               sweeps the card, the running phase lifts out and the result
+               drops in. Without this the card snapped. */
+            #dumper-view .dsc-card.sealing::after {
+                content: "";
+                position: absolute;
+                inset: 0;
+                border-radius: inherit;
+                background: linear-gradient(90deg, transparent,
+                    color-mix(in srgb, #22d3ee 20%, transparent), transparent);
+                animation: dsc-sweep 0.42s ease-out;
+                pointer-events: none;
+            }
+            @keyframes dsc-sweep {
+                from { transform: translateX(-100%); }
+                to   { transform: translateX(100%); }
+            }
+            #dumper-view .dsc-card .rvc-phase.dsc-out {
+                animation: dsc-phase-out 0.3s ease forwards;
+            }
+            @keyframes dsc-phase-out {
+                to { opacity: 0; transform: translateY(-6px) scale(0.985); }
+            }
+            #dumper-view .dsc-card .rvc-result.dsc-in {
+                animation: dsc-phase-in 0.34s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+            }
+            @keyframes dsc-phase-in {
+                from { opacity: 0; transform: translateY(8px); }
+                to   { opacity: 1; transform: none; }
+            }
+            #dumper-view .dsc-toggle-row {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+            }
+            #dumper-view .dsc-go {
+                align-self: flex-start;
+            }
+            #dumper-view .dsc-counter {
+                display: flex;
+                align-items: baseline;
+                gap: 8px;
+            }
+            #dumper-view .dsc-num {
+                font-family: var(--font-mono);
+                font-size: 30px;
+                font-weight: 700;
+                color: var(--accent);
+                font-variant-numeric: tabular-nums;
+                line-height: 1;
+            }
+            #dumper-view .dsc-num-label {
+                font-size: 11px;
+                color: var(--text-dim);
+                text-transform: uppercase;
+                letter-spacing: 0.08em;
+            }
+            /* Newest line pinned to the bottom; older ones scroll off the top
+               with no fade, so the names visibly pour in. */
+            #dumper-view .dsc-stream {
+                height: 6em;   /* exactly 4 lines at line-height 1.5 */
+                overflow: hidden;
+                display: flex;
+                flex-direction: column;
+                justify-content: flex-end;
+                font-family: var(--font-mono);
+                font-size: 10.5px;
+                line-height: 1.5;
+                color: var(--text-dim);
+            }
+            #dumper-view .dsc-stream-line {
+                flex-shrink: 0;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            #dumper-view .dsc-stream-line[data-head="1"] {
+                color: var(--accent);
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #dumper-view .dsc-card.sealing::after,
+                #dumper-view .dsc-card .rvc-phase.dsc-out,
+                #dumper-view .dsc-card .rvc-result.dsc-in {
+                    animation: none;
+                }
+            }
+            #dumper-view .dumper-msg {
+                font-size: 11px;
+                font-family: var(--font-mono);
+                color: var(--text-dark);
+                padding: 10px 2px 12px;
+                min-height: 14px;
+            }
             /* Category filter: hide anything not in the active category. */
             #settings-view .cat-hidden {
                 display: none !important;
@@ -5230,6 +5408,9 @@
                         <button class="tab-btn" onclick="switchTab('settings')">
                             <span class="tab-dot-wrap"><span class="tab-dot"></span><span class="tab-ping tab-ping-warn" id="settings-ping">1</span></span> Settings
                         </button>
+                        <button class="tab-btn" id="dumper-tab-btn" onclick="switchTab('dumper')">
+                            <span class="tab-dot"></span> Dumper
+                        </button>
                         <div
                             class="rbx-version"
                             id="rbx-version"
@@ -5246,6 +5427,47 @@
 
                     <!-- Editor View (default) -->
                     <div id="editor-view" class="editor-view active">
+                        <!-- Automatic Startup Update + Self-Dumper Status Banner -->
+                        <div
+                            id="startup-sync-banner"
+                            style="
+                                display: none;
+                                flex: 0 0 auto;
+                                flex-direction: column;
+                                gap: 6px;
+                                padding: 10px 14px;
+                                margin: 0 0 8px;
+                                border: 1px solid var(--border);
+                                border-radius: 8px;
+                                background: var(--bg-card);
+                                color: var(--text);
+                            "
+                        >
+                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                                <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
+                                    <div class="rvc-spinner" id="startup-sync-spinner" style="flex-shrink: 0;"></div>
+                                    <div class="rvc-result-dot" id="startup-sync-dot" style="display: none; flex-shrink: 0;"></div>
+                                    <div style="min-width: 0; flex: 1;">
+                                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                            <span id="startup-sync-headline" style="font-size: 12.5px; font-weight: 700;">Checking Roblox…</span>
+                                            <span id="startup-sync-channel" style="font-size: 10px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); font-family: var(--font-mono);">production</span>
+                                        </div>
+                                        <div id="startup-sync-detail" style="font-size: 11px; color: var(--text-dim); margin-top: 2px; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></div>
+                                        <div id="startup-sync-next" style="display: none; font-size: 11px; color: var(--accent, #00d4aa); margin-top: 2px;"></div>
+                                    </div>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                                    <span id="startup-sync-pct" style="font-size: 11px; font-weight: 600; color: var(--text-dim); font-family: var(--font-mono);">0%</span>
+                                    <button class="btn btn-primary" id="startup-sync-close-update-btn" onclick="closeRobloxAndUpdateUI()" style="display: none; font-size: 11px; padding: 4px 10px;">Close Roblox &amp; Update</button>
+                                    <button class="btn btn-subtle" id="startup-sync-retry-btn" onclick="retryStartupSyncUI()" style="display: none; font-size: 11px; padding: 4px 10px;">Retry</button>
+                                    <button class="btn-inline" id="startup-sync-dismiss-btn" onclick="dismissStartupBannerUI()" title="Dismiss" style="font-size: 11px; padding: 2px 6px;">&#x2715;</button>
+                                </div>
+                            </div>
+                            <div class="rvc-prog-track" id="startup-sync-track" style="height: 3px; margin-top: 2px;">
+                                <div class="rvc-prog-fill" id="startup-sync-bar" style="width: 0%;"></div>
+                            </div>
+                        </div>
+
                         <!-- Config Panel -->
                         <div class="config-panel" id="config-panel">
                             <div class="config-header">
@@ -5641,6 +5863,152 @@
                         </div>
                     </div>
 
+                    <!-- Dumper View (local offset discovery, shown as tab) -->
+                    <div class="settings-panel" id="dumper-view">
+                        <div class="settings-row" style="gap: 8px">
+                            <span class="settings-pill">Educational purposes only</span>
+                            <span class="settings-label">Offsets read from your own Roblox</span>
+                            <span
+                                class="info-tip"
+                                title="FFM reads the flag list and live values directly out of your own Roblox client's memory instead of any external offset API. It self-heals automatically on every new Roblox launch, or with one click via Auto-Dump Now.&#13;&#13;Technique inspired by NtReadVirtualMemory/Roblox-FFlag-Dumper."
+                                >?</span
+                            >
+                        </div>
+
+                        <div class="settings-section settings-card">
+                            <div class="settings-section-title">Status</div>
+                            <div class="settings-row">
+                                <span class="settings-label">Local discovery</span>
+                                <span class="settings-value" id="dumper-enabled">…</span>
+                            </div>
+                            <div class="settings-row">
+                                <span class="settings-label">Roblox build</span>
+                                <span class="settings-value" id="dumper-roblox-build">…</span>
+                            </div>
+                            <div class="settings-row">
+                                <span class="settings-label">Offsets target build</span>
+                                <span class="settings-value" id="dumper-source-build">…</span>
+                            </div>
+                            <div class="settings-row">
+                                <span class="settings-label">Offset source</span>
+                                <span class="settings-value" id="dumper-source">…</span>
+                            </div>
+                            <div class="settings-row">
+                                <span class="settings-label">Layout</span>
+                                <span class="settings-value" id="dumper-layout">…</span>
+                            </div>
+                            <div class="settings-row">
+                                <span class="settings-label">Flags resolved</span>
+                                <span class="settings-value" id="dumper-flag-count">…</span>
+                            </div>
+                            <div class="settings-row">
+                                <span class="settings-label">Last refresh</span>
+                                <span class="settings-value" id="dumper-generated">…</span>
+                            </div>
+                        </div>
+
+                        <div class="settings-section settings-card">
+                            <div class="settings-section-title">Scan</div>
+
+                            <div class="rvc-card dsc-card" id="dsc-card">
+                                <!-- idle: what a scan will do -->
+                                <div class="rvc-phase" id="dsc-idle">
+                                    <div class="rvc-headline">Self-Dump offsets straight from your Roblox</div>
+                                    <div class="dsc-toggle-row">
+                                        <label class="toggle">
+                                            <input
+                                                type="checkbox"
+                                                id="dsc-values-toggle"
+                                                onchange="toggleDumpValues(this.checked)"
+                                            />
+                                            <div class="toggle-slider"></div>
+                                        </label>
+                                        <span class="settings-label">Also read every flag's value</span>
+                                        <span class="info-tip" title="Captures live True/False, numbers, and strings alongside flag offsets so exports and Revert to Default stay accurate.">?</span>
+                                    </div>
+                                    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                                        <button class="btn btn-primary dsc-go" id="dsc-auto-dump-btn" onclick="triggerOneClickAutoDump()">Auto-Dump Now</button>
+                                        <button class="btn btn-subtle dsc-go" id="dumper-launch-btn" onclick="dumperOpenRoblox()">Launch Clean</button>
+                                        <button class="btn btn-subtle dsc-go" id="dsc-go" onclick="dumperScanNow()" style="display: none">Scan now</button>
+                                    </div>
+                                </div>
+
+                                <!-- running: real counters, fed by the scan itself -->
+                                <div class="rvc-phase" id="dsc-run" style="display: none">
+                                    <div class="rvc-headline">
+                                        <div class="rvc-spinner"></div>
+                                        <span id="dsc-run-label">Reading the client&hellip;</span>
+                                    </div>
+                                    <div class="dsc-counter">
+                                        <span class="dsc-num" id="dsc-num">0</span>
+                                        <span class="dsc-num-label" id="dsc-num-label">flags</span>
+                                    </div>
+                                    <div class="dsc-stream" id="dsc-stream"></div>
+                                    <div class="rvc-checks" id="dsc-checks"></div>
+                                    <div class="rvc-prog-track">
+                                        <div class="rvc-prog-fill" id="dsc-progress"></div>
+                                    </div>
+                                </div>
+
+                                <!-- settled -->
+                                <div class="rvc-result" id="dsc-result">
+                                    <div class="rvc-result-dot"></div>
+                                    <div class="rvc-result-info">
+                                        <div class="rvc-result-title" id="dsc-result-title"></div>
+                                        <div class="rvc-result-detail" id="dsc-result-detail"></div>
+                                    </div>
+                                </div>
+                                <button class="rvc-refresh" id="dsc-again" onclick="dscShow('idle'); refreshDumperStatus()" title="Back to start">&#x21bb;</button>
+                            </div>
+
+                            <div class="dumper-line" style="margin-top: 14px">
+                                <span class="settings-label">Export</span>
+                                <span class="info-tip" title="Exports whatever is loaded right now. Turn on the value switch above before scanning and the exports carry each flag's value too: a real value in .json, and a trailing comment in .txt and .hpp so the header still compiles.">?</span>
+                                <span class="dumper-chips">
+                                    <button class="btn-inline" onclick="dumperExport('hpp')">.hpp</button>
+                                    <button class="btn-inline" onclick="dumperExport('json')">.json</button>
+                                    <button class="btn-inline" onclick="dumperExport('txt')">.txt</button>
+                                </span>
+                            </div>
+
+                            <div class="dumper-line">
+                                <span class="settings-label">Dumps kept on disk</span>
+                                <span class="info-tip" title="Each dump is a few megabytes. 1 means a new dump replaces the old one. Higher values keep older Roblox builds beside it, which lets FFM fall back to a matching dump if you are on a slower Roblox channel.">?</span>
+                                <input
+                                    type="range"
+                                    id="dumper-keep"
+                                    min="1"
+                                    max="10"
+                                    step="1"
+                                    value="1"
+                                    class="dumper-slider"
+                                    oninput="updateDumpKeepUI(this.value)"
+                                    onchange="saveDumpKeep(this.value)"
+                                />
+                                <span class="settings-value dumper-keep-val" id="dumper-keep-val">1</span>
+                            </div>
+
+                            <div class="dumper-line dumper-diag">
+                                <span class="settings-label">Diagnostics</span>
+                                <span class="info-tip" title="Groups every flag by its descriptor to confirm FFM can still recover types from this Roblox build. Results go to the scan log. Only useful when something looks wrong.">?</span>
+                                <span class="dumper-chips">
+                                    <button class="btn-inline" id="dumper-types-btn" onclick="dumperProbeTypes()">Probe flag types</button>
+                                </span>
+                            </div>
+
+                            <div class="dumper-msg" id="dumper-action-msg"></div>
+                        </div>
+
+                        <div class="settings-section settings-card">
+                            <div class="settings-section-title">Scan log</div>
+                            <div
+                                class="console-output"
+                                id="dumper-log"
+                                style="flex: none; max-height: 180px; margin-right: 0; background: transparent"
+                            ></div>
+                        </div>
+                    </div>
+
                     <!-- Settings View (shown as tab) -->
                     <div class="settings-panel" id="settings-view">
                         <!-- A5: category pill sub-tabs -->
@@ -5652,15 +6020,15 @@
                         <div class="settings-cat-title" id="settings-cat-title">Advanced</div>
                         <div class="settings-section" data-cat="advanced">
                             <div class="settings-section-title">
-                                Roblox Version
+                                Roblox Self-Dumper
                             </div>
 
                             <div class="rvc-card" id="rvc-card">
-                                <!-- PHASE 1: version check -->
+                                <!-- PHASE 1: Self-Dumper & local build check -->
                                 <div class="rvc-phase" id="rvc-scan">
                                     <div class="rvc-headline">
                                         <div class="rvc-spinner" id="rvc-spinner"></div>
-                                        <span id="rvc-scan-label">Checking version&hellip;</span>
+                                        <span id="rvc-scan-label">Checking Roblox &amp; Self-Dumper&hellip;</span>
                                     </div>
                                     <div class="rvc-checks" id="rvc-checks"></div>
                                     <div class="rvc-prog-track">
@@ -5668,30 +6036,46 @@
                                     </div>
                                 </div>
 
-                                <!-- PHASE 2: fix / download (mismatch) -->
+                                <!-- PHASE 2: Self-Dumper run or Roblox update -->
                                 <div class="rvc-phase" id="rvc-fix" style="display: none">
                                     <div class="rvc-headline" id="rvc-fix-head">
                                         <div class="rvc-spinner" id="rvc-fix-spinner"></div>
-                                        <span id="rvc-fix-label">Roblox version mismatch &mdash; downloading correct version&hellip;</span>
+                                        <span id="rvc-fix-label">Self-Dumping Roblox offsets&hellip;</span>
                                     </div>
                                     <div class="rvc-sub" id="rvc-fix-sub">
-                                        Your build doesn't match our offsets &mdash; installing the matching Roblox build.
+                                        Reading FastFlag layout directly from your local Roblox client.
                                     </div>
                                     <div class="rvc-checks" id="rvc-fix-checks"></div>
-                                    <div class="rvc-prog-track">
-                                        <div class="rvc-prog-fill" id="rvc-fix-progress"></div>
+                                    <div id="rvc-fix-meta" style="display: flex; flex-direction: column; gap: 5px; margin-top: 2px;">
+                                        <div class="rvc-dl-stats" id="rvc-fix-stats" style="display: none; margin-top: 0;">
+                                            <span id="rvc-fix-msg">Initializing&hellip;</span>
+                                            <span id="rvc-fix-pct">0%</span>
+                                        </div>
+                                        <div class="rvc-prog-track" style="height: 4px; margin-top: 0;">
+                                            <div class="rvc-prog-fill" id="rvc-fix-progress"></div>
+                                        </div>
                                     </div>
-                                    <button class="rvc-retry" id="rvc-retry" style="display: none" onclick="rvcRetry()">
-                                        &#x21bb; Retry download
-                                    </button>
+                                    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                                        <button class="rvc-retry" id="rvc-retry" style="display: none" onclick="rvcRetry()">
+                                            &#x21bb; Retry Auto-Dump
+                                        </button>
+                                        <button class="btn btn-subtle" id="rvc-dump-cancel" style="display: none; font-size: 11px; padding: 5px 12px;" onclick="rvcCancelAutoDump()">
+                                            Cancel
+                                        </button>
+                                    </div>
                                 </div>
 
-                                <!-- PHASE 3: result -->
+                                <!-- PHASE 3: result + one-click action bar -->
                                 <div class="rvc-result" id="rvc-result">
                                     <div class="rvc-result-dot"></div>
                                     <div class="rvc-result-info">
                                         <div class="rvc-result-title" id="rvc-result-title"></div>
                                         <div class="rvc-result-detail" id="rvc-result-detail"></div>
+                                        <div id="rvc-actions" style="display: none; margin-top: 8px; gap: 8px; flex-wrap: wrap; align-items: center;">
+                                            <button class="btn btn-primary" id="rvc-autodump-btn" style="font-size: 11.5px; padding: 5px 14px;" onclick="rvcStartAutoDump()">Auto-Dump Now</button>
+                                            <button class="btn btn-primary" id="rvc-close-update-btn" style="display: none; font-size: 11.5px; padding: 5px 14px;" onclick="closeRobloxAndUpdateUI()">Close Roblox &amp; Update</button>
+                                            <button class="btn btn-subtle" id="rvc-update-rbx-btn" style="display: none; font-size: 11.5px; padding: 5px 14px;" onclick="rvcStartRobloxUpdate()">Update Roblox</button>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -5700,30 +6084,12 @@
                                 <button
                                     class="rvc-refresh"
                                     id="rvc-refresh"
-                                    title="Re-check version"
-                                    aria-label="Re-check version"
+                                    title="Re-check Self-Dumper"
+                                    aria-label="Re-check Self-Dumper"
                                     onclick="rvcRun()"
                                 >
                                     <span class="rvc-refresh-ico">&#x21bb;</span>
                                 </button>
-                            </div>
-                            <div
-                                class="rvc-contribute-hint"
-                                style="
-                                    margin-top: 10px;
-                                    padding: 8px 12px;
-                                    font-size: 11px;
-                                    color: var(--text-dim);
-                                    text-align: center;
-                                    border-top: 1px dashed var(--border);
-                                "
-                            >
-                                Got an offset source we should add?
-                                <a
-                                    href="#"
-                                    onclick="event.preventDefault(); pywebview.api.open_url('https://github.com/4anti/Roblox-Fastflag-Manager/issues/new?labels=offset-source&amp;title=%5Boffset-source%5D+&amp;body=Endpoint+URL%3A%0ADumper+repo%3A%0ANotes%3A')"
-                                    style="color: var(--accent, #4ea1ff); text-decoration: none; font-weight: 600;"
-                                >Send it in &rarr;</a>
                             </div>
                         </div>
 
@@ -6406,54 +6772,59 @@
                         </div>
 
                         <div class="settings-section settings-card" data-cat="advanced">
-                            <div class="settings-section-title">Pointer Versions</div>
-                            <div class="settings-row">
-                                <label class="toggle">
+                            <div class="settings-section-title">Roblox Channel</div>
+                            <div class="settings-row" style="gap: 8px; flex-wrap: wrap;">
+                                <span class="settings-label">Tracked channel
+                                    <span class="info-tip" title="Choose which Roblox deployment channel FFM monitors on startup. Whenever a new build ships on this channel, FFM updates Roblox (when closed) and automatically extracts FastFlags for it.">?</span>
+                                </span>
+                                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto;">
+                                    <select
+                                        id="settings-roblox-channel-select"
+                                        onchange="onRobloxChannelPresetChange(this.value)"
+                                        style="
+                                            background: var(--bg-elevated);
+                                            color: var(--text);
+                                            border: 1px solid var(--border);
+                                            padding: 5px 10px;
+                                            border-radius: 6px;
+                                            font-size: 11.5px;
+                                        "
+                                    >
+                                        <option value="production">production (Default)</option>
+                                        <option value="zlive">zlive</option>
+                                        <option value="znext">znext</option>
+                                        <option value="zcanary">zcanary</option>
+                                        <option value="custom">Custom…</option>
+                                    </select>
                                     <input
-                                        type="checkbox"
-                                        id="settings-pointer-history"
-                                        onchange="togglePointerHistory(this.checked)"
+                                        type="text"
+                                        id="settings-roblox-channel-custom"
+                                        placeholder="Channel name (e.g. zlive)"
+                                        style="
+                                            display: none;
+                                            background: var(--bg-elevated);
+                                            color: var(--text);
+                                            border: 1px solid var(--border);
+                                            padding: 5px 10px;
+                                            border-radius: 6px;
+                                            font-size: 11.5px;
+                                            width: 150px;
+                                        "
                                     />
-                                    <div class="toggle-slider"></div>
-                                </label>
-                                <span class="settings-label">Keep older pointer versions</span>
-                                <span class="info-tip" title="When Roblox updates, FFlag memory offsets change. If you're on a slower Roblox update channel and FFM downloads the newest pointers, those won't match your build and flags stop working. Enable this to keep snapshots of previous pointer sets so the app can fall back to one matching your Roblox build.">?</span>
+                                    <button class="btn btn-primary" id="settings-roblox-channel-apply" style="font-size: 11.5px; padding: 5px 12px;" onclick="applyRobloxChannelUI()">
+                                        Apply &amp; Sync
+                                    </button>
+                                </div>
                             </div>
                             <div
-                                class="conditional-setting"
-                                id="pointer-history-slider-row"
                                 style="
-                                    display: none;
-                                    flex-direction: column;
-                                    align-items: flex-start;
-                                    gap: 8px;
+                                    color: var(--text-dim, #9aa7b4);
+                                    font-size: 11px;
+                                    padding: 6px 2px 4px;
+                                    line-height: 1.5;
                                 "
                             >
-                                <span class="settings-label"
-                                    >Versions to keep:
-                                    <span
-                                        id="pointer-history-count-val"
-                                        style="
-                                            color: var(--accent);
-                                            font-weight: bold;
-                                        "
-                                        >3</span
-                                    ></span
-                                >
-                                <input
-                                    type="range"
-                                    id="settings-pointer-history-count"
-                                    min="1"
-                                    max="10"
-                                    step="1"
-                                    value="3"
-                                    style="
-                                        width: 100%;
-                                        accent-color: var(--accent);
-                                    "
-                                    oninput="updatePointerHistoryCountUI(this.value)"
-                                    onchange="savePointerHistoryCount(this.value)"
-                                />
+                                Active channel: <strong id="settings-roblox-channel-active">production</strong>. Self-Dumper checks updates and extracts FastFlags automatically on every launch.
                             </div>
                         </div>
 
@@ -7213,6 +7584,54 @@
             </button>
         </div>
 
+        <!-- Clean Dump Choice Modal (shown when Roblox is running with flags active) -->
+        <div
+            id="autodump-choice-modal"
+            style="
+                position: fixed;
+                inset: 0;
+                background: rgba(4, 4, 10, 0.72);
+                backdrop-filter: blur(4px);
+                z-index: 99997;
+                display: none;
+                align-items: center;
+                justify-content: center;
+            "
+        >
+            <div
+                style="
+                    width: 420px;
+                    max-width: 92vw;
+                    background: var(--bg-card, #12121a);
+                    border: 1px solid var(--border, rgba(255,255,255,0.12));
+                    border-radius: 12px;
+                    padding: 20px;
+                    box-shadow: 0 18px 50px rgba(0,0,0,0.55);
+                    display: flex;
+                    flex-direction: column;
+                    gap: 12px;
+                "
+            >
+                <div style="font-size: 14px; font-weight: 700; color: var(--text, #e6e6f0);">
+                    Roblox Is Running With Flags Active
+                </div>
+                <div id="autodump-choice-detail" style="font-size: 12px; line-height: 1.5; color: var(--text-dim, #9898b0);">
+                    Restart Roblox cleanly in the background so captured defaults stay unmodified, or dump the live session without closing Roblox.
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+                    <button class="btn btn-primary" onclick="autodumpChoose('clean_restart')" style="width: 100%; justify-content: center;">
+                        Restart Clean &amp; Auto-Dump (Recommended)
+                    </button>
+                    <button class="btn btn-subtle" onclick="autodumpChoose('live_current')" style="width: 100%; justify-content: center;">
+                        Dump Live Session Without Closing
+                    </button>
+                    <button class="btn btn-subtle" onclick="autodumpCloseChoice()" style="width: 100%; justify-content: center; opacity: 0.75;">
+                        Cancel
+                    </button>
+                </div>
+            </div>
+        </div>
+
         <!-- Resizer Handles -->
         <div
             class="resizer-edge resizer-t"
@@ -7700,6 +8119,7 @@
                 const editorView = document.getElementById("editor-view");
                 const settingsView = document.getElementById("settings-view");
                 const presetsView = document.getElementById("presets-view");
+                const dumperView = document.getElementById("dumper-view");
                 const tabs = document.querySelectorAll(".tab-btn");
 
                 // If we're leaving Settings while the version checker is
@@ -7717,6 +8137,7 @@
                 editorView.style.display = "none";
                 settingsView.classList.remove("active");
                 presetsView.classList.remove("active");
+                dumperView.classList.remove("active");
 
                 if (tab === "editor") {
                     editorView.style.display = "flex";
@@ -7726,11 +8147,19 @@
                     tabs[1].classList.add("active");
                     loadPresets();
                     clearPresetsPing();
+                } else if (tab === "dumper") {
+                    dumperView.classList.add("active");
+                    tabs[3].classList.add("active");
+                    startDumperWatch();
                 } else {
                     settingsView.classList.add("active");
                     tabs[2].classList.add("active");
                     // A5: open Settings on the last-viewed category pill.
                     showSettingsCat(currentSettingsCat);
+                }
+
+                if (tab !== "dumper") {
+                    stopDumperWatch();
                 }
 
                 // A6: the flag-search sidebar is Editor-only.
@@ -8035,6 +8464,7 @@
                 // success / 30 s on failure and rate-limits the warning.
                 checkVersionStatus();
                 setInterval(checkVersionStatus, 10000);
+                startStartupSyncPoller();
 
 
                 // Final check to ensure we met the total minimum time
@@ -8222,14 +8652,11 @@
                         }
                     }
 
-                    // Title-bar chip follows version_card, not the raw
-                    // install-vs-dump boolean. offsets_lagging means the
-                    // client is already current; do not paint that as
-                    // "your Roblox is old".
                     var versionCard = (status && status.version_card) || "";
-                    var clientBehind =
-                        versionCard === "needs_roblox_update"
+                    var needsDump = versionCard === "needs_dump"
+                        || versionCard === "offsets_pending"
                         || versionCard === "mismatch_offline";
+                    var clientBehind = versionCard === "needs_roblox_update";
 
                     var rv = document.getElementById("rbx-version");
                     var rvText = document.getElementById("rbx-version-text");
@@ -8237,13 +8664,11 @@
                         if (status.roblox_version && versionCard !== "no_roblox") {
                             rvText.textContent =
                                 "Version: " + status.roblox_version;
-                            if (clientBehind) {
+                            if (clientBehind || needsDump) {
                                 rv.className = "rbx-version mismatch";
-                                rv.title = status.roblox_version;
-                            } else if (versionCard === "offsets_lagging") {
-                                rv.className = "rbx-version match";
-                                rv.title =
-                                    "Roblox is up to date. Offset dump is catching up.";
+                                rv.title = needsDump
+                                    ? ("Self-Dump needed for " + status.roblox_version)
+                                    : status.roblox_version;
                             } else if (
                                 versionCard === "aligned"
                                 || versionCard === "aligned_update_available"
@@ -8251,9 +8676,9 @@
                                 rv.className = "rbx-version match";
                                 rv.title =
                                     versionCard === "aligned_update_available"
-                                        ? ("A newer Roblox is available. "
-                                            + status.roblox_version)
-                                        : status.roblox_version;
+                                        ? ("Self-Dumper ready (newer Roblox available: "
+                                            + status.roblox_version + ")")
+                                        : ("Self-Dumper ready: " + status.roblox_version);
                             } else if (status.ready) {
                                 rv.className = "rbx-version match";
                                 rv.title = status.roblox_version;
@@ -8268,64 +8693,44 @@
                         }
                     }
 
-                    // Settings ping: user action needed (client behind), not dump lag.
                     var sPing = document.getElementById("settings-ping");
-                    if (sPing) sPing.style.display = clientBehind ? "" : "none";
+                    if (sPing) sPing.style.display = (needsDump || clientBehind) ? "" : "none";
 
-                    // Keep the latest real verdict available to the checker and,
-                    // when it is sitting on a settled result (not mid-animation),
-                    // quietly keep that result in sync with the 1s poll.
                     if (typeof rvcSyncVerdict === "function") {
-                        rvcSyncVerdict(status, clientBehind);
+                        rvcSyncVerdict(status, needsDump || clientBehind);
                     }
                 } catch (e) {}
             }
 
             // ─────────────────────────────────────────────────────────────
-            //  Animated Roblox version checker (Settings → Advanced)
-            //  • Phase-1 "checks" are cosmetic pacing; the VERDICT is real
-            //    (pywebview.api.get_loading_status()).
-            //  • Phase-2 download is REAL: start_roblox_download() +
-            //    polling get_roblox_fix_progress(). The download bar/message
-            //    reflect the backend; the manifest/disk/install/verify rows
-            //    are framing ticks around the one real-progress step.
-            //  • Replays on app open (first Advanced view) + Refresh button.
+            //  Animated Self-Dumper & Roblox Parity Checker (Settings → Advanced)
+            //  • Zero external offset APIs — every check inspects local Roblox
+            //    and FFM's local Self-Dumper cache.
+            //  • When Auto-Dump runs (either via 1-click button or background
+            //    launch self-heal), Phase 2 animates real Self-Dumper stages.
             // ─────────────────────────────────────────────────────────────
             const RVC_CHECKS = [
-                { key: "api",     label: "Fetching API version" },
+                { key: "rbx",     label: "Detecting installed Roblox" },
                 { key: "cs",      label: "Reading ClientSettings" },
-                { key: "local",   label: "Verifying local build" },
-                { key: "compare", label: "Comparing Roblox vs offset dump" },
-                { key: "feed",    label: "Offset feed matches Roblox latest" },
-                { key: "source",  label: "Offset source health" },
+                { key: "cache",   label: "Checking local offset dump" },
+                { key: "compare", label: "Verifying build parity" },
+                { key: "flags",   label: "Inspecting dumped flags & types" },
+                { key: "cdn",     label: "Checking Roblox client channel" },
             ];
-            // Fallback source labels — mirrors offset_sources.py IDs. The
-            // frontend rewrites the winning source id to a readable name so
-            // users can see WHICH mirror we're on instead of a source key.
+            // Local Self-Dumper source labels (external offset APIs removed).
             const RVC_SOURCE_LABEL = {
-                imtheo_dev_requests: { text: "imtheo (primary)",   healthy: true  },
-                imtheo_dev_curl:     { text: "imtheo (primary)",   healthy: true  },
-                imtheo_requests:     { text: "imtheo (mirror)",    healthy: true  },
-                imtheo_curl:         { text: "imtheo (mirror)",    healthy: true  },
-                mirror_imtheo_requests:          { text: "imtheo (ext mirror)",       healthy: true  },
-                mirror_imtheo_curl:              { text: "imtheo (ext mirror)",       healthy: true  },
-                souloveryall_requests:           { text: "souloveryall",              healthy: false },
-                souloveryall_curl:               { text: "souloveryall",              healthy: false },
-                ntrvm_requests:                  { text: "NtReadVirtualMemory",       healthy: false },
-                ntrvm_curl:                      { text: "NtReadVirtualMemory",       healthy: false },
-                mirror_souloveryall_requests:    { text: "souloveryall (ext mirror)", healthy: false },
-                mirror_souloveryall_curl:        { text: "souloveryall (ext mirror)", healthy: false },
-                mirror_ntrvm_requests:           { text: "NtRVM (ext mirror)",        healthy: false },
-                mirror_ntrvm_curl:               { text: "NtRVM (ext mirror)",        healthy: false },
-                mirror_workers_requests:         { text: "workers.dev (ext mirror)",  healthy: false },
-                mirror_workers_curl:             { text: "workers.dev (ext mirror)",  healthy: false },
-                github_requests:     { text: "GitHub mirror",      healthy: false },
-                github_curl:         { text: "GitHub mirror",      healthy: false },
-                workers_dev_requests:{ text: "workers.dev mirror", healthy: false },
-                workers_dev_curl:    { text: "workers.dev mirror", healthy: false },
-                disk_cache:          { text: "disk cache",         healthy: false },
-                bundled_baseline:    { text: "bundled baseline",   healthy: false },
+                live_discovery:   { text: "Self-Dumper (live RAM)",      healthy: true  },
+                disk_cache:       { text: "Self-Dumper (local cache)",   healthy: true  },
+                older_dump:       { text: "Self-Dumper (build history)", healthy: true  },
+                bundled_baseline: { text: "Offline catalog (dump needed)", healthy: false },
             };
+            const RVC_DUMP_STAGES = [
+                { key: "prepare", label: "Preparing clean environment" },
+                { key: "boot",    label: "Launching Roblox session (hidden)" },
+                { key: "scan",    label: "Discovering FFlagList in memory" },
+                { key: "values",  label: "Reading live values & types" },
+                { key: "save",    label: "Saving build-pinned offset cache" },
+            ];
             const RVC_FIX_STAGES = [
                 { key: "manifest", label: "Fetching package manifest" },
                 { key: "disk", label: "Checking disk space" },
@@ -8339,6 +8744,7 @@
 
             let rvcToken = 0; // bumps on every run; stale runs abort
             let rvcPhase = "idle"; // idle | scan | fix | result
+            let rvcRetryMode = "dump"; // dump | download
             let rvcRanThisLaunch = false;
             let rvcLastVerdict = null; // {mismatch, robloxVersion} from poll
 
@@ -8349,19 +8755,11 @@
                 });
             }
 
-            // Rebuild the check view from a clean slate — wipes every inline
-            // style the animations may have left behind.
             function rvcBuildScan() {
                 rvcCancelAnims();
                 const card = rvcEl("rvc-card"), scan = rvcEl("rvc-scan"),
                     fix = rvcEl("rvc-fix"), result = rvcEl("rvc-result");
                 if (!card) return;
-                // Force-remove any `fill: "forwards"` effect that survived on
-                // these four elements (a natural-finish Web Animation keeps
-                // its end value applied ON TOP of inline styles until
-                // explicitly cancelled — `getAnimations()` + cancel here is
-                // load-bearing, without it the previous collapse's H2 stayed
-                // baked in and clipped the fresh scan phase to ~60px).
                 [card, scan, fix, result].forEach((el) => {
                     if (!el) return;
                     try { el.getAnimations().forEach((a) => a.cancel()); }
@@ -8369,17 +8767,15 @@
                 });
                 card.style.cssText = ""; scan.style.cssText = "";
                 fix.style.cssText = ""; result.style.cssText = "";
-                // Explicit, order-independent reset so a re-check ALWAYS
-                // shows the scan animation from scratch (this was the "stuck
-                // empty then jumps to result" bug: a collapsed run left the
-                // scan hidden + a fixed card height that survived rebuild).
                 scan.style.display = "flex";
                 fix.style.display = "none";
                 card.style.height = "";
                 card.className = "rvc-card";
                 result.classList.remove("visible");
+                const acts = rvcEl("rvc-actions");
+                if (acts) acts.style.display = "none";
                 rvcEl("rvc-spinner").style.display = "";
-                rvcEl("rvc-scan-label").textContent = "Checking version…";
+                rvcEl("rvc-scan-label").textContent = "Checking Roblox & Self-Dumper…";
                 rvcEl("rvc-progress").style.width = "0%";
                 rvcEl("rvc-checks").innerHTML = RVC_CHECKS.map((c) => `
                     <div class="rvc-row" id="rvc-row-${c.key}">
@@ -8393,20 +8789,56 @@
                 }, i * 70));
             }
 
-            function rvcBuildFix() {
+            function rvcBuildDumpAnim() {
+                rvcRetryMode = "dump";
                 const fix = rvcEl("rvc-fix");
                 fix.style.cssText = "";
                 fix.style.display = "flex";
                 rvcEl("rvc-fix-head").className = "rvc-headline";
                 rvcEl("rvc-fix-spinner").style.display = "";
-                rvcEl("rvc-fix-label").textContent =
-                    "Roblox version mismatch — downloading correct version…";
+                rvcEl("rvc-fix-label").textContent = "Self-Dumping Roblox offsets…";
                 const sub = rvcEl("rvc-fix-sub");
-                sub.textContent =
-                    "Your build doesn't match our offsets — installing the matching Roblox build.";
+                sub.textContent = "Reading FastFlag layout and values directly from Roblox memory.";
                 sub.style.color = "";
-                rvcEl("rvc-fix-progress").style.width = "0%";
+                const fixStats = rvcEl("rvc-fix-stats");
+                if (fixStats) fixStats.style.display = "flex";
+                const fixMsg = rvcEl("rvc-fix-msg");
+                if (fixMsg) fixMsg.textContent = "Initializing…";
+                const fixPct = rvcEl("rvc-fix-pct");
+                if (fixPct) fixPct.textContent = "0%";
+                const fixProg = rvcEl("rvc-fix-progress");
+                if (fixProg) { fixProg.style.width = "0%"; fixProg.style.background = ""; }
                 rvcEl("rvc-retry").style.display = "none";
+                const cancelBtn = rvcEl("rvc-dump-cancel");
+                if (cancelBtn) cancelBtn.style.display = "";
+                rvcEl("rvc-fix-checks").innerHTML = RVC_DUMP_STAGES.map((s) => `
+                    <div class="rvc-stage">
+                        <div class="rvc-row visible" id="rvc-row-${s.key}">
+                            <div class="rvc-ico pending" id="rvc-ico-${s.key}"></div>
+                            <span class="rvc-label">${s.label}</span>
+                            <span class="rvc-value" id="rvc-val-${s.key}"></span>
+                        </div>
+                    </div>`).join("");
+            }
+
+            function rvcBuildFix() {
+                rvcRetryMode = "download";
+                const fix = rvcEl("rvc-fix");
+                fix.style.cssText = "";
+                fix.style.display = "flex";
+                rvcEl("rvc-fix-head").className = "rvc-headline";
+                rvcEl("rvc-fix-spinner").style.display = "";
+                rvcEl("rvc-fix-label").textContent = "Updating Roblox client…";
+                const sub = rvcEl("rvc-fix-sub");
+                sub.textContent = "Installing the latest production build from Roblox CDN.";
+                sub.style.color = "";
+                const fixStats = rvcEl("rvc-fix-stats");
+                if (fixStats) fixStats.style.display = "none";
+                const fixProg = rvcEl("rvc-fix-progress");
+                if (fixProg) { fixProg.style.width = "0%"; fixProg.style.background = ""; }
+                rvcEl("rvc-retry").style.display = "none";
+                const cancelBtn = rvcEl("rvc-dump-cancel");
+                if (cancelBtn) cancelBtn.style.display = "none";
                 rvcEl("rvc-fix-checks").innerHTML = RVC_FIX_STAGES.map((s) => `
                     <div class="rvc-stage">
                         <div class="rvc-row visible" id="rvc-row-${s.key}">
@@ -8431,12 +8863,9 @@
                 if (state === "ok")        { ico.textContent = "✓"; if (val) val.textContent = value || ""; }
                 else if (state === "fail") { ico.textContent = "✗"; if (val) val.textContent = value || ""; }
                 else if (state === "warn") { ico.textContent = "!"; if (val) val.textContent = value || ""; }
-                else                       { ico.textContent = ""; }
+                else                       { ico.textContent = ""; if (val && value !== undefined) val.textContent = value; }
             }
 
-            // Record the settled phase. The re-check button (pinned to the
-            // card) is CSS-gated on .settled, so it only appears once a real
-            // result is showing — never mid-scan/mid-download.
             function rvcSettle(phase) {
                 rvcPhase = phase;
                 const card = rvcEl("rvc-card");
@@ -8445,102 +8874,130 @@
                 if (btn) { btn.disabled = false; btn.classList.remove("spinning"); }
             }
 
-            // Race-safety cleanup for the async runners. Called from .finally()
-            // by the public entry points below. Only releases the button when
-            // the finishing run is STILL the current owner — a newer run (or
-            // an rvcCancelActive) that superseded us has already re-owned or
-            // released the button, and we must not clobber that state.
             function rvcSafeSettle(myToken) {
                 if (myToken !== rvcToken) return;
-                // Winner run has completed (successfully OR via early return).
-                // Ensure the button is released and we're not stuck busy.
                 const btn = rvcEl("rvc-refresh");
                 if (btn) { btn.disabled = false; btn.classList.remove("spinning"); }
                 if (rvcPhase !== "result") rvcPhase = "idle";
             }
 
-            // Intentionally a NO-OP. Leaving/returning to Advanced must NOT
-            // disturb the checker: the check runs once per launch, then its
-            // result stays put ("show the last operation only"). A run in
-            // flight simply keeps going in the background and settles on its
-            // own — the re-check button is CSS-gated on .settled so it can
-            // never get wedged spinning. Cancelling here (old behaviour) was
-            // what tore down the settled result's animations and left the card
-            // empty/reset on the next visit. The only thing that re-runs the
-            // check is the user pressing the re-check button.
             function rvcCancelActive() {}
 
-            function rvcGuidDetail(ver, off, latest) {
+            function rvcGuidDetail(ver, off, flagCount, latest, channel) {
                 const parts = [];
+                if (channel) parts.push("Channel: " + channel);
                 if (ver) parts.push("Roblox: " + ver);
-                if (off) parts.push("Offset dump: " + off);
-                if (latest) parts.push("CDN latest: " + latest);
+                if (off) parts.push("Local dump: " + off + (flagCount ? " (" + Number(flagCount).toLocaleString("en-US") + " flags)" : ""));
+                else parts.push("Local dump: none yet");
+                if (latest) parts.push("Channel latest: " + latest);
                 return parts.join(" | ");
             }
 
             function rvcCopyForStatus(status) {
                 const ver = (status && status.roblox_version) || "";
                 const off = (status && status.offsets_version) || "";
+                const flagCount = (status && status.dump_flag_count) || 0;
                 const latest = (status && status.latest_production) || "";
-                const guids = rvcGuidDetail(ver, off, latest);
+                const channel = (status && status.roblox_channel) || "production";
+                const startup = (status && status.startup) || {};
+                const guids = rvcGuidDetail(ver, off, flagCount, latest, channel);
+                if (startup && startup.state === "waiting_roblox_close") {
+                    return { card: "waiting_roblox_close", kind: "warn",
+                        title: startup.headline || "Roblox update waiting — close Roblox to update & scan",
+                        detail: startup.detail || guids,
+                        showAutoDump: false, showCloseUpdate: true,
+                        showUpdateRoblox: false };
+                }
                 let card = status && status.version_card;
                 if (!card) {
-                    const mismatch = !!(status && (status.version_mismatch || status.baseline_stale));
-                    const latestOk = !!(status && status.roblox_is_latest);
                     if (!ver) card = "no_roblox";
-                    else if (status && typeof status.offsets_ready === "boolean" && !status.offsets_ready) card = "offsets_pending";
-                    else if (mismatch && latestOk) card = "offsets_lagging";
-                    else if (mismatch) card = "needs_roblox_update";
-                    else if (latest && ver && ver !== latest) card = "aligned_update_available";
+                    else if (!status || !status.offsets_match) card = "needs_dump";
+                    else if (latest && ver !== latest) card = "aligned_update_available";
                     else card = "aligned";
                 }
                 switch (card) {
                     case "no_roblox":
                         return { card: card, kind: "warn",
                             title: "Roblox not detected",
-                            detail: guids || "Install or launch Roblox, then Refresh." };
+                            detail: guids || "Checking channel for automatic install…",
+                            showAutoDump: false, showCloseUpdate: false, showUpdateRoblox: false };
+                    case "needs_dump":
                     case "offsets_pending":
-                        return { card: card, kind: "warn",
-                            title: "Verifying with the offset server…",
-                            detail: guids };
-                    case "offsets_lagging":
-                        return { card: card, kind: "warn",
-                            title: "Roblox is up to date — offset dump is catching up",
-                            detail: guids };
-                    case "needs_roblox_update":
-                        return { card: card, kind: "warn",
-                            title: "Roblox is behind — click Refresh to update",
-                            detail: guids };
-                    case "aligned_update_available":
-                        return { card: card, kind: "warn",
-                            title: "Injection ready — a newer Roblox is available",
-                            detail: guids };
                     case "mismatch_offline":
                         return { card: card, kind: "warn",
-                            title: "Offset dump does not match this Roblox build",
-                            detail: guids };
+                            title: "Self-Dump needed for this Roblox build",
+                            detail: guids + " — extracting automatically or click Auto-Dump Now.",
+                            showAutoDump: true, autoDumpText: "Auto-Dump Now",
+                            showCloseUpdate: false,
+                            showUpdateRoblox: !!(latest && ver && ver !== latest) };
+                    case "aligned_update_available":
+                        return { card: card, kind: "warn",
+                            title: "Self-Dumper ready — newer Roblox build available",
+                            detail: guids,
+                            showAutoDump: true, autoDumpText: "Re-Dump",
+                            showCloseUpdate: !!(status && status.roblox_running),
+                            showUpdateRoblox: !(status && status.roblox_running) };
                     default:
                         return { card: "aligned", kind: "ok",
-                            title: "Roblox version matches — injection ready",
-                            detail: guids || "Injection ready." };
+                            title: "Self-Dumper ready — offsets match Roblox",
+                            detail: guids || "Live memory injection ready.",
+                            showAutoDump: true, autoDumpText: "Re-Dump",
+                            showCloseUpdate: false,
+                            showUpdateRoblox: false };
                 }
             }
 
-            // PUBLIC: entry point — Refresh button + on-open trigger.
+            function rvcApplyResultActions(copy) {
+                const acts = rvcEl("rvc-actions");
+                const dumpBtn = rvcEl("rvc-autodump-btn");
+                const closeUpdBtn = rvcEl("rvc-close-update-btn");
+                const updBtn = rvcEl("rvc-update-rbx-btn");
+                if (!acts) return;
+                const anyVisible = !!(copy && (copy.showAutoDump || copy.showUpdateRoblox || copy.showCloseUpdate));
+                acts.style.display = anyVisible ? "flex" : "none";
+                if (dumpBtn) {
+                    dumpBtn.style.display = copy && copy.showAutoDump ? "" : "none";
+                    dumpBtn.textContent = (copy && copy.autoDumpText) || "Auto-Dump Now";
+                }
+                if (closeUpdBtn) {
+                    closeUpdBtn.style.display = copy && copy.showCloseUpdate ? "" : "none";
+                }
+                if (updBtn) {
+                    updBtn.style.display = copy && copy.showUpdateRoblox ? "" : "none";
+                }
+            }
+
             function rvcRun() {
                 const btn = rvcEl("rvc-refresh");
                 if (btn) { btn.disabled = true; btn.classList.add("spinning"); }
                 const myToken = ++rvcToken;
                 const alive = () => myToken === rvcToken;
-                // Kick off the check; the .finally() safety net catches every
-                // exit path (natural completion, early !alive return, thrown
-                // error) so the button never stays wedged.
                 Promise.resolve()
                     .then(() => rvcRunCheck(alive))
                     .catch(() => {})
                     .finally(() => rvcSafeSettle(myToken));
             }
+
             function rvcRetry() {
+                if (rvcRetryMode === "download") {
+                    rvcStartRobloxUpdate();
+                } else {
+                    rvcStartAutoDump("auto");
+                }
+            }
+
+            function rvcStartAutoDump(modeOverride) {
+                const btn = rvcEl("rvc-refresh");
+                if (btn) { btn.disabled = true; btn.classList.add("spinning"); }
+                const myToken = ++rvcToken;
+                const alive = () => myToken === rvcToken;
+                Promise.resolve()
+                    .then(() => rvcRunAutoDump(alive, modeOverride || "auto"))
+                    .catch(() => {})
+                    .finally(() => rvcSafeSettle(myToken));
+            }
+
+            function rvcStartRobloxUpdate() {
                 const btn = rvcEl("rvc-refresh");
                 if (btn) { btn.disabled = true; btn.classList.add("spinning"); }
                 const myToken = ++rvcToken;
@@ -8551,16 +9008,20 @@
                     .finally(() => rvcSafeSettle(myToken));
             }
 
-            // PHASE 1 — cosmetic checks, real verdict.
-            // `alive` is owned by the caller (rvcRun or rvcRunCheck's own
-            // chain into rvcRunFix). Every await checkpoint short-circuits
-            // if a newer run or a cancel has bumped rvcToken.
+            async function rvcCancelAutoDump() {
+                try {
+                    if (window.pywebview && pywebview.api && pywebview.api.cancel_auto_dump) {
+                        await pywebview.api.cancel_auto_dump();
+                    }
+                } catch (e) {}
+            }
+
+            // PHASE 1 — local Roblox + Self-Dumper parity check.
             async function rvcRunCheck(alive) {
                 rvcPhase = "scan";
                 rvcBuildScan();
-                await rvcSleep(120); if (!alive()) return;
+                await rvcSleep(110); if (!alive()) return;
 
-                // Pull the REAL verdict up front (revealed at the compare step).
                 let status = null;
                 try {
                     if (window.pywebview && pywebview.api) {
@@ -8570,153 +9031,243 @@
                 if (!alive()) return;
 
                 const robloxVersion = status && status.roblox_version ? status.roblox_version : null;
-                const mismatch = !!(status && (status.version_mismatch || status.baseline_stale));
                 const detected = !!robloxVersion;
-                // `offsets_ready` is TRUE only once the loader knows which
-                // Roblox build the current offsets were dumped against. Before
-                // that, "no mismatch" is a NULL result, not a green light — so
-                // we must NOT claim "matches" yet. Older builds of FFM shipped
-                // without this field, so fall back to the legacy behaviour (ready
-                // implies verdict is real) when the key is absent.
-                const offsetsReady = status
-                    ? (typeof status.offsets_ready === "boolean"
-                        ? status.offsets_ready
-                        : !!status.ready)
-                    : false;
-                const verdictKnown = detected && offsetsReady;
+                const offsetsMatch = !!(status && status.offsets_match);
                 const latest = status && status.latest_production ? status.latest_production : null;
-                // Two informational (soft-warn) signals. Missing => unknown, not
-                // healthy — the frontend gates warn on TRUTHY known bad rather
-                // than falsy unknown so a transient no-data tick doesn't paint
-                // the row amber.
-                const feedBehind = !!(status && latest && status.offsets_version
-                    && typeof status.offsets_current === "boolean" && !status.offsets_current);
+                const flagCount = (status && status.dump_flag_count) || 0;
                 const sourceInfo = (status && status.offset_source && RVC_SOURCE_LABEL[status.offset_source])
                     || null;
-                const sourceUnhealthy = !!(status && status.offset_source
-                    && ((typeof status.source_healthy === "boolean" && !status.source_healthy)
-                        || (sourceInfo && sourceInfo.healthy === false)));
+                const cacheValue = sourceInfo ? sourceInfo.text
+                    : (status && status.offset_source ? status.offset_source : "No local dump");
+                const cacheState = (status && status.offsets_version)
+                    ? (sourceInfo && sourceInfo.healthy ? "ok" : "warn")
+                    : "warn";
 
-                const compareValue = !detected
-                    ? "no build"
-                    : (!offsetsReady ? "checking…" : (
-                        (status && status.version_card) === "offsets_lagging" ? "Offsets behind"
-                        : (mismatch ? "Mismatch" : "Match")));
-                const compareState = !detected
-                    ? "fail"
-                    : (!offsetsReady ? "running" : (
-                        (status && status.version_card) === "offsets_lagging" ? "warn"
-                        : (mismatch ? "fail" : "ok")));
-                const feedValue = !offsetsReady
-                    ? "checking…"
-                    : (feedBehind
-                        ? "Behind: " + (latest ? latest.slice(0, 14) + "…" : "roblox latest")
-                        : "Current");
-                const feedState = !offsetsReady
-                    ? "running"
-                    : (feedBehind ? "warn" : "ok");
-                const sourceValue = sourceInfo ? sourceInfo.text
-                    : (status && status.offset_source ? status.offset_source : "resolving…");
-                const sourceState = sourceUnhealthy ? "warn"
-                    : (sourceInfo && sourceInfo.healthy === true ? "ok"
-                        : (!status || !status.offset_source ? "running" : "ok"));
+                const cdnValue = !latest
+                    ? "offline"
+                    : (robloxVersion === latest ? "Up to date" : "Update available");
+                const cdnState = !latest ? "ok" : (robloxVersion === latest ? "ok" : "warn");
 
                 const steps = [
-                    { key: "api",     run: 380, value: "ok",                                                  state: "ok" },
-                    { key: "cs",      run: 300, value: "ClientSettings OK",                                   state: "ok" },
-                    { key: "local",   run: 300,
+                    { key: "rbx",     run: 260,
                       value: detected ? (robloxVersion.slice(0, 18) + "…") : "not found",
                       state: detected ? "ok" : "fail" },
-                    { key: "compare", run: 340, value: compareValue, state: compareState },
-                    { key: "feed",    run: 320, value: feedValue,    state: feedState    },
-                    { key: "source",  run: 300, value: sourceValue,  state: sourceState  },
+                    { key: "cs",      run: 220, value: "ClientSettings OK", state: "ok" },
+                    { key: "cache",   run: 240, value: cacheValue, state: cacheState },
+                    { key: "compare", run: 260,
+                      value: !detected ? "no install" : (offsetsMatch ? "Build match" : "Dump needed"),
+                      state: !detected ? "fail" : (offsetsMatch ? "ok" : "warn") },
+                    { key: "flags",   run: 240,
+                      value: (offsetsMatch && flagCount) ? (Number(flagCount).toLocaleString("en-US") + " flags") : "Pending self-dump",
+                      state: (offsetsMatch && flagCount) ? "ok" : "warn" },
+                    { key: "cdn",     run: 220, value: cdnValue, state: cdnState },
                 ];
-                const pcts = [16, 32, 50, 68, 84, 100];
+                const pcts = [16, 33, 50, 68, 84, 100];
                 for (let i = 0; i < steps.length; i++) {
                     rvcSetRow(steps[i].key, "running");
                     await rvcSleep(steps[i].run); if (!alive()) return;
                     rvcSetRow(steps[i].key, steps[i].state, steps[i].value);
                     rvcEl("rvc-progress").style.width = pcts[i] + "%";
-                    await rvcSleep(110); if (!alive()) return;
+                    await rvcSleep(90); if (!alive()) return;
                 }
                 rvcEl("rvc-scan-label").textContent = "Done";
                 rvcEl("rvc-spinner").style.display = "none";
-                await rvcSleep(420); if (!alive()) return;
+                await rvcSleep(320); if (!alive()) return;
 
-                if (!detected) {
-                    await rvcCollapse(rvcEl("rvc-scan"), "warn",
-                        "Roblox not detected",
-                        "Install or launch Roblox, then Refresh.", alive);
-                    rvcSettle("result");
-                    return;
+                if (status && status.startup && (status.startup.state === "updating_roblox" || status.startup.state === "dumping")) {
+                    rvcSyncVerdict(status, needsDump);
                 }
-                if (!verdictKnown) {
-                    await rvcCollapse(rvcEl("rvc-scan"), "warn",
-                        "Verifying with the offset server…",
-                        rvcGuidDetail(robloxVersion,
-                            status && status.offsets_version,
-                            latest), alive);
-                    rvcSettle("result");
+                if (status && status.auto_dump && status.auto_dump.state === "running") {
+                    await rvcMonitorAutoDump(alive);
                     return;
                 }
 
-                let copy = rvcCopyForStatus(status);
-                // A Roblox download only helps when this install is behind
-                // CDN latest. If the user is already current and the dump
-                // has not caught up, probe offsets instead of fake-fixing.
-                if (copy.card === "needs_roblox_update"
-                        || copy.card === "aligned_update_available") {
-                    await rvcRunFix(alive);
-                    return;
-                }
-                if (copy.card === "offsets_lagging") {
-                    try {
-                        if (window.pywebview && pywebview.api
-                                && pywebview.api.start_roblox_fix) {
-                            const res = await pywebview.api.start_roblox_fix();
-                            if (res && res.state === "resolved") {
-                                status = await pywebview.api.get_loading_status();
-                                copy = rvcCopyForStatus(status);
-                            }
-                        }
-                    } catch (e) {}
-                    if (!alive()) return;
-                }
-                if (copy.card === "needs_roblox_update"
-                        || copy.card === "aligned_update_available") {
-                    await rvcRunFix(alive);
-                    return;
-                }
+                const copy = rvcCopyForStatus(status);
+                rvcApplyResultActions(copy);
                 await rvcCollapse(rvcEl("rvc-scan"), copy.kind,
                     copy.title, copy.detail, alive);
                 rvcSettle("result");
             }
 
-            // PHASE 2 — REAL download via the backend.
-            // `alive` is owned by the caller: either the public rvcRetry entry
-            // point, or rvcRunCheck when it auto-chains on mismatch. The button
-            // is owned by the caller too — we don't touch it, so a chained
-            // call from rvcRunCheck doesn't fight for the same spinner.
-            async function rvcRunFix(alive) {
+            async function rvcRunAutoDump(alive, mode) {
                 rvcPhase = "fix";
+                let start = null;
+                try {
+                    if (window.pywebview && pywebview.api && pywebview.api.start_auto_dump) {
+                        start = await pywebview.api.start_auto_dump(mode || "auto");
+                    }
+                } catch (e) {
+                    rvcBuildDumpAnim();
+                    return rvcDumpError("Could not start Self-Dumper.", alive);
+                }
+                if (!alive()) return;
+
+                if (start && start.state === "needs_choice") {
+                    autodumpOpenChoice(start, "rvc");
+                    rvcSettle("result");
+                    return;
+                }
+                if (!start || (start.state !== "started" && start.state !== "running")) {
+                    await rvcMorphToDump(alive); if (!alive()) return;
+                    return rvcDumpError((start && start.message) || "Self-Dumper could not start.", alive);
+                }
+
+                await rvcMonitorAutoDump(alive);
+            }
+
+            async function rvcMorphToDump(alive) {
+                const scan = rvcEl("rvc-scan"), fix = rvcEl("rvc-fix"),
+                    result = rvcEl("rvc-result");
+                const showing = (getComputedStyle(scan).display !== "none") ? scan
+                    : (result.classList.contains("visible") ? result : fix);
+                await showing.animate(
+                    [{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(0.97)" }],
+                    { duration: 200, easing: "ease" }
+                ).finished;
+                if (!alive()) return;
+                scan.style.display = "none";
+                result.classList.remove("visible");
+                rvcEl("rvc-card").classList.remove("done-ok", "done-warn", "settled");
+                rvcBuildDumpAnim();
+                fix.animate(
+                    [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }],
+                    { duration: 260, easing: "ease", fill: "forwards" }
+                );
+            }
+
+            async function rvcMonitorAutoDump(alive) {
+                rvcSettle("fix");
+                await rvcMorphToDump(alive); if (!alive()) return;
+                rvcEl("rvc-card").classList.add("busy");
+
+                while (true) {
+                    let p = null;
+                    try {
+                        if (window.pywebview && pywebview.api && pywebview.api.get_auto_dump_progress) {
+                            p = await pywebview.api.get_auto_dump_progress();
+                        }
+                    } catch (e) {
+                        return rvcDumpError("Lost contact with Self-Dumper.", alive);
+                    }
+                    if (!alive()) return;
+                    if (!p) { await rvcSleep(180); continue; }
+
+                    const pct = Math.max(0, Math.min(100, Number(p.progress || 0)));
+                    const msg = rvcEl("rvc-fix-msg");
+                    const pctEl = rvcEl("rvc-fix-pct");
+                    const progEl = rvcEl("rvc-fix-progress");
+                    if (pctEl) pctEl.textContent = pct + "%";
+                    if (progEl) progEl.style.width = pct + "%";
+                    if (msg && p.message) msg.textContent = p.message;
+                    if (p.mode === "live" || p.mode === "live_current") {
+                        const prepLbl = rvcEl("rvc-row-prepare") && rvcEl("rvc-row-prepare").querySelector(".rvc-label");
+                        const bootLbl = rvcEl("rvc-row-boot") && rvcEl("rvc-row-boot").querySelector(".rvc-label");
+                        if (prepLbl) prepLbl.textContent = "Checking active session";
+                        if (bootLbl) bootLbl.textContent = "Attaching to running Roblox";
+                    }
+
+                    const st = p.stage || "";
+                    if (st === "checking" || st === "launching") {
+                        rvcSetRow("prepare", "running");
+                    } else if (st === "waiting_process" || st === "waiting_base") {
+                        rvcSetRow("prepare", "ok", "Clean");
+                        rvcSetRow("boot", "running");
+                    } else if (["waiting_flags", "regions", "map", "walk", "types"].includes(st)) {
+                        rvcSetRow("prepare", "ok", "Clean");
+                        rvcSetRow("boot", "ok", "Attached");
+                        const liveCnt = p.exported || p.walked || p.flag_count || 0;
+                        rvcSetRow("scan", "running", liveCnt ? (Number(liveCnt).toLocaleString("en-US") + " found") : "Scanning…");
+                    } else if (st === "reading_values" || st === "values") {
+                        rvcSetRow("prepare", "ok", "Clean");
+                        rvcSetRow("boot", "ok", "Attached");
+                        rvcSetRow("scan", "ok", Number(p.flag_count || p.exported || 0).toLocaleString("en-US") + " flags");
+                        const rCnt = p.read || p.values_read || 0;
+                        rvcSetRow("values", "running", rCnt ? (Number(rCnt).toLocaleString("en-US") + " read") : "Reading…");
+                    } else if (st === "saving" || st === "cleaning_up") {
+                        rvcSetRow("prepare", "ok");
+                        rvcSetRow("boot", "ok");
+                        rvcSetRow("scan", "ok", Number(p.flag_count || 0).toLocaleString("en-US") + " flags");
+                        rvcSetRow("values", "ok", p.values_read ? (Number(p.values_read).toLocaleString("en-US") + " values") : "Done");
+                        rvcSetRow("save", "running");
+                    }
+
+                    if (p.state === "done") {
+                        rvcSetRow("prepare", "ok", (p.mode === "live" || p.mode === "live_current") ? "Live" : "Clean");
+                        rvcSetRow("boot", "ok", "Done");
+                        rvcSetRow("scan", "ok", Number(p.flag_count || 0).toLocaleString("en-US") + " flags");
+                        rvcSetRow("values", "ok", p.values_read ? (Number(p.values_read).toLocaleString("en-US") + " values") : "Skipped");
+                        rvcSetRow("save", "ok", "Cached");
+                        if (pctEl) pctEl.textContent = "100%";
+                        if (progEl) { progEl.style.width = "100%"; progEl.style.background = "var(--success)"; }
+                        if (msg) msg.textContent = p.message || "Self-Dump complete";
+                        rvcEl("rvc-fix-label").textContent = "Self-Dump Complete";
+                        rvcEl("rvc-fix-spinner").style.display = "none";
+                        const cancelBtn = rvcEl("rvc-dump-cancel");
+                        if (cancelBtn) cancelBtn.style.display = "none";
+                        await rvcSleep(380); if (!alive()) return;
+                        let status = null;
+                        try {
+                            status = await pywebview.api.get_loading_status();
+                        } catch (e) {}
+                        if (!alive()) return;
+                        const copy = rvcCopyForStatus(status);
+                        rvcApplyResultActions(copy);
+                        if (typeof updateVersionStatus === "function") updateVersionStatus();
+                        if (typeof refreshDumperStatus === "function") refreshDumperStatus();
+                        if (typeof refreshConfig === "function") refreshConfig();
+                        await rvcCollapse(rvcEl("rvc-fix"), copy.kind, copy.title, copy.detail, alive);
+                        rvcSettle("result");
+                        return;
+                    }
+                    if (p.state === "failed" || p.state === "cancelled") {
+                        return rvcDumpError(p.message || "Self-Dump did not complete.", alive, st);
+                    }
+                    await rvcSleep(180); if (!alive()) return;
+                }
+            }
+
+            function rvcDumpError(message, alive, lastStage) {
+                if (alive && !alive()) return;
+                rvcRetryMode = "dump";
+                const rowKey = (lastStage === "checking" || lastStage === "launching") ? "prepare"
+                    : ((lastStage === "waiting_process" || lastStage === "waiting_base") ? "boot"
+                    : ((lastStage === "reading_values" || lastStage === "values") ? "values"
+                    : ((lastStage === "saving" || lastStage === "cleaning_up") ? "save" : "scan")));
+                rvcSetRow(rowKey, "fail", "Failed");
+                const progEl = rvcEl("rvc-fix-progress");
+                if (progEl) progEl.style.background = "var(--error)";
+                rvcEl("rvc-fix-head").className = "rvc-headline err";
+                rvcEl("rvc-fix-spinner").style.display = "none";
+                rvcEl("rvc-fix-label").textContent = "Self-Dump stopped";
+                const sub = rvcEl("rvc-fix-sub");
+                sub.textContent = message;
+                sub.style.color = "var(--error)";
+                const cancelBtn = rvcEl("rvc-dump-cancel");
+                if (cancelBtn) cancelBtn.style.display = "none";
+                rvcEl("rvc-card").classList.remove("busy");
+                rvcEl("rvc-card").classList.add("done-warn");
+                const retryBtn = rvcEl("rvc-retry");
+                if (retryBtn) {
+                    retryBtn.innerHTML = "&#x21bb; Retry Auto-Dump";
+                    retryBtn.style.display = "";
+                }
+                rvcSettle("fix");
+            }
+
+            // Optional Roblox client download via Roblox official CDN.
+            async function rvcRunFix(alive) {
+                rvcSettle("fix");
 
                 await rvcMorphToFix(alive); if (!alive()) return;
                 rvcEl("rvc-card").classList.add("busy");
 
-                // Ask the backend BEFORE the cosmetic manifest/disk ticks.
-                // The old flow ticked ✓ manifest and ✓ disk unconditionally,
-                // then let a refusal from the backend paint a red ✗ on the
-                // "Downloading Roblox" row — so a refusal (which never even
-                // reached the download step) looked like a failed download.
-                // Now: probe first, and if the backend refuses, settle into
-                // a state-specific card WITHOUT the fake precheck ticks.
                 let start = null;
                 try {
                     if (window.pywebview && pywebview.api) {
                         start = await pywebview.api.start_roblox_download();
                     }
                 } catch (e) {
-                    return rvcFixError("Couldn't start the download — try again.", alive);
+                    return rvcFixError("Couldn't start the Roblox download — try again.", alive);
                 }
                 if (!alive()) return;
                 const st = start && start.state;
@@ -8724,8 +9275,7 @@
                 if (st === "no_target" || st === "error") {
                     return rvcFixError(
                         (start && start.message) ||
-                            "Couldn't reach the offset servers — check your "
-                            + "connection.", alive);
+                            "Couldn't reach Roblox CDN — check your connection.", alive);
                 }
                 if (st === "roblox_running") {
                     return rvcFixWait(
@@ -8734,7 +9284,6 @@
                             "Please close Roblox, then try again.", alive);
                 }
                 if (st === "already_matching") {
-                    // Nothing to download; treat as resolved.
                     rvcSetRow("manifest", "ok", "");
                     rvcSetRow("disk", "ok", "");
                     rvcSetRow("download", "ok", "up to date");
@@ -8746,9 +9295,6 @@
                         (start && start.message) || "Could not start the download.", alive);
                 }
 
-                // Backend committed to a real download — now paint the framing
-                // ticks the download engine performs internally before the
-                // first % report lands.
                 rvcSetRow("manifest", "running");
                 await rvcSleep(380); if (!alive()) return;
                 rvcSetRow("manifest", "ok", "");
@@ -8844,18 +9390,18 @@
                 sub.style.color = "var(--error)";
                 rvcEl("rvc-card").classList.remove("busy");
                 rvcEl("rvc-card").classList.add("done-warn");
-                rvcEl("rvc-retry").style.display = "";
+                const retryBtn = rvcEl("rvc-retry");
+                if (retryBtn) {
+                    retryBtn.innerHTML = "&#x21bb; Retry download";
+                    retryBtn.style.display = "";
+                }
                 rvcSettle("fix");
             }
 
             // Amber informational state — used when the backend refuses BEFORE
-            // a download starts (offset dump lags Roblox, Roblox is running,
-            // etc). Distinct from rvcFixError so the user isn't told a download
-            // failed when in reality one never began.
+            // a download starts.
             function rvcFixWait(title, message, alive) {
                 if (alive && !alive()) return;
-                // Leave any precheck rows in their neutral pending state — no
-                // ✗ Failed, because nothing has actually failed.
                 const dl = rvcEl("rvc-dl");
                 if (dl) dl.classList.remove("open");
                 const bar = rvcEl("rvc-dl-bar");
@@ -8868,7 +9414,11 @@
                 sub.style.color = "";
                 rvcEl("rvc-card").classList.remove("busy");
                 rvcEl("rvc-card").classList.add("done-warn");
-                rvcEl("rvc-retry").style.display = "";
+                const retryBtn = rvcEl("rvc-retry");
+                if (retryBtn) {
+                    retryBtn.innerHTML = "&#x21bb; Retry download";
+                    retryBtn.style.display = "";
+                }
                 rvcSettle("fix");
             }
 
@@ -8887,7 +9437,7 @@
                 if (!alive()) return;
                 scan.style.display = "none";
                 result.classList.remove("visible");
-                rvcEl("rvc-card").classList.remove("done-ok", "done-warn");
+                rvcEl("rvc-card").classList.remove("done-ok", "done-warn", "settled");
                 rvcBuildFix();
                 fix.animate(
                     [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }],
@@ -8986,45 +9536,197 @@
                     mismatch: !!mismatch,
                     robloxVersion: (status && status.roblox_version) || null,
                 };
+                if (status && status.startup) {
+                    applyStartupStatusUI(status.startup);
+                }
                 if (rvcPhase !== "result") return;
                 const card = rvcEl("rvc-card");
                 if (!card || card.getAnimations().length) return;
                 const titleEl = rvcEl("rvc-result-title");
                 const detailEl = rvcEl("rvc-result-detail");
                 if (!titleEl || !detailEl) return;
+                const st = status && status.startup;
+                if (st && (st.state === "updating_roblox" || st.state === "dumping")) {
+                    card.classList.remove("done-ok");
+                    card.classList.add("done-warn");
+                    titleEl.textContent = st.headline || "Working…";
+                    detailEl.textContent = (st.detail || "")
+                        + (st.next_step ? (" • " + st.next_step) : "")
+                        + (typeof st.progress === "number" ? (" (" + st.progress + "%)") : "");
+                    rvcApplyResultActions({ showAutoDump: false, showCloseUpdate: false, showUpdateRoblox: false });
+                    return;
+                }
                 const copy = rvcCopyForStatus(status);
                 card.classList.remove("done-ok", "done-warn");
                 card.classList.add(copy.kind === "ok" ? "done-ok" : "done-warn");
                 titleEl.textContent = copy.title;
                 detailEl.textContent = copy.detail;
+                rvcApplyResultActions(copy);
+            }
+
+            // === Editor Startup Banner + Channel Selector ===
+            let startupPollTimer = null;
+            let startupDismissed = false;
+            let startupWasActive = false;
+            let startupReadyHideTimer = null;
+
+            function dismissStartupBannerUI() {
+                startupDismissed = true;
+                const b = document.getElementById("startup-sync-banner");
+                if (b) b.style.display = "none";
+            }
+
+            function applyStartupStatusUI(st) {
+                if (!st || !st.state) return;
+                const banner = document.getElementById("startup-sync-banner");
+                if (!banner) return;
+
+                const isWorking = st.state === "checking" || st.state === "updating_roblox" || st.state === "dumping";
+                const isWaiting = st.state === "waiting_roblox_close";
+                const isError = st.state === "error";
+                const isReady = st.state === "ready";
+
+                if (isWorking) {
+                    startupWasActive = true;
+                    startupDismissed = false;
+                    if (startupReadyHideTimer) { clearTimeout(startupReadyHideTimer); startupReadyHideTimer = null; }
+                }
+
+                if (startupDismissed && !isWorking) {
+                    banner.style.display = "none";
+                    return;
+                }
+
+                if (isReady && !startupWasActive) {
+                    banner.style.display = "none";
+                    return;
+                }
+
+                banner.style.display = "flex";
+                const spinner = document.getElementById("startup-sync-spinner");
+                const dot = document.getElementById("startup-sync-dot");
+                const head = document.getElementById("startup-sync-headline");
+                const chEl = document.getElementById("startup-sync-channel");
+                const detail = document.getElementById("startup-sync-detail");
+                const nextEl = document.getElementById("startup-sync-next");
+                const pctEl = document.getElementById("startup-sync-pct");
+                const bar = document.getElementById("startup-sync-bar");
+                const track = document.getElementById("startup-sync-track");
+                const closeBtn = document.getElementById("startup-sync-close-update-btn");
+                const retryBtn = document.getElementById("startup-sync-retry-btn");
+                const dismissBtn = document.getElementById("startup-sync-dismiss-btn");
+
+                if (spinner) spinner.style.display = isWorking ? "" : "none";
+                if (dot) {
+                    dot.style.display = isWorking ? "none" : "";
+                    dot.style.background = isReady ? "var(--success)" : (isError ? "var(--error)" : "var(--warning)");
+                    dot.style.boxShadow = "0 0 6px " + (isReady ? "var(--success)" : (isError ? "var(--error)" : "var(--warning)"));
+                }
+                if (head) head.textContent = st.headline || "Self-Dumper";
+                if (chEl) chEl.textContent = st.channel || "production";
+                if (detail) detail.textContent = st.detail || "";
+                if (nextEl) {
+                    nextEl.style.display = st.next_step ? "" : "none";
+                    nextEl.textContent = st.next_step || "";
+                }
+                const pct = Math.max(0, Math.min(100, Number(st.progress || 0)));
+                if (pctEl) {
+                    pctEl.style.display = isWorking ? "" : "none";
+                    pctEl.textContent = pct + "%";
+                }
+                if (track) track.style.display = isWorking ? "" : "none";
+                if (bar) bar.style.width = pct + "%";
+                if (closeBtn) closeBtn.style.display = (isWaiting && st.can_close_and_update) ? "" : "none";
+                if (retryBtn) retryBtn.style.display = isError ? "" : "none";
+                if (dismissBtn) dismissBtn.style.display = isWorking ? "none" : "";
+
+                if (isReady && startupWasActive && !startupReadyHideTimer) {
+                    startupReadyHideTimer = setTimeout(() => {
+                        startupWasActive = false;
+                        const b = document.getElementById("startup-sync-banner");
+                        if (b) b.style.display = "none";
+                    }, 3200);
+                }
+            }
+
+            function startStartupSyncPoller() {
+                if (startupPollTimer) return;
+                let prevState = "";
+                const tick = async () => {
+                    if (!window.pywebview || !pywebview.api || !pywebview.api.get_startup_status) return;
+                    let st = null;
+                    try {
+                        st = await pywebview.api.get_startup_status();
+                    } catch (e) { return; }
+                    if (!st) return;
+                    applyStartupStatusUI(st);
+                    if (st.state === "ready" && prevState && prevState !== "ready") {
+                        if (typeof checkVersionStatus === "function") checkVersionStatus();
+                        if (typeof refreshDumperStatus === "function") refreshDumperStatus();
+                        if (typeof refreshConfig === "function") refreshConfig();
+                        if (typeof loadInitialFlags === "function") loadInitialFlags();
+                    }
+                    prevState = st.state;
+                    const busy = st.state === "checking" || st.state === "updating_roblox" || st.state === "dumping";
+                    if (!busy && startupPollTimer) {
+                        clearInterval(startupPollTimer);
+                        startupPollTimer = null;
+                    }
+                };
+                tick();
+                startupPollTimer = setInterval(tick, 280);
+            }
+
+            async function closeRobloxAndUpdateUI() {
+                startupDismissed = false;
+                startupWasActive = true;
+                try {
+                    if (window.pywebview && pywebview.api && pywebview.api.close_roblox_and_update) {
+                        await pywebview.api.close_roblox_and_update();
+                    }
+                } catch (e) {}
+                startStartupSyncPoller();
+            }
+
+            async function retryStartupSyncUI() {
+                startupDismissed = false;
+                startupWasActive = true;
+                try {
+                    if (window.pywebview && pywebview.api && pywebview.api.trigger_startup_sync) {
+                        await pywebview.api.trigger_startup_sync();
+                    }
+                } catch (e) {}
+                startStartupSyncPoller();
+            }
+
+            function onRobloxChannelPresetChange(val) {
+                const customInput = document.getElementById("settings-roblox-channel-custom");
+                if (customInput) customInput.style.display = val === "custom" ? "" : "none";
+            }
+
+            async function applyRobloxChannelUI() {
+                const sel = document.getElementById("settings-roblox-channel-select");
+                const custom = document.getElementById("settings-roblox-channel-custom");
+                const raw = sel && sel.value === "custom"
+                    ? ((custom && custom.value) || "production")
+                    : ((sel && sel.value) || "production");
+                startupDismissed = false;
+                startupWasActive = true;
+                try {
+                    if (window.pywebview && pywebview.api && pywebview.api.set_roblox_channel) {
+                        const res = await pywebview.api.set_roblox_channel(raw);
+                        if (res && res.channel) {
+                            const lbl = document.getElementById("settings-roblox-channel-active");
+                            if (lbl) lbl.textContent = res.channel;
+                        }
+                    }
+                } catch (e) {}
+                startStartupSyncPoller();
+                if (typeof checkVersionStatus === "function") checkVersionStatus();
             }
 
             async function onFixRoblox() {
-                var btn = document.getElementById("version-fix-btn");
-                if (!btn) return;
-                var prev = btn.textContent;
-                btn.disabled = true;
-                btn.textContent = "Working…";
-                try {
-                    var res = await pywebview.api.start_roblox_fix();
-                    if (res && res.state === "needs_download") {
-                        btn.disabled = false;
-                        btn.textContent = prev;
-                        await startRobloxDownload();
-                        return;
-                    }
-                    if (res && res.message) {
-                        alert(res.message);
-                    }
-                    if (typeof checkVersionStatus === "function") {
-                        await checkVersionStatus();
-                    }
-                } catch (e) {
-                    alert("Fix failed: " + (e && e.message ? e.message : String(e)));
-                } finally {
-                    btn.disabled = false;
-                    btn.textContent = prev;
-                }
+                await triggerOneClickAutoDump();
             }
 
             async function startRobloxDownload() {
@@ -9262,9 +9964,8 @@
                         updateSchedApplyUI(sv);
                     }
 
-                    // Pointer-history Advanced settings
-                    if (typeof initPointerHistorySettings === "function") {
-                        initPointerHistorySettings(s);
+                    if (typeof initOffsetDiscoverySettings === "function") {
+                        initOffsetDiscoverySettings(s);
                     }
 
                     if (s.sort_mode) {
@@ -10486,7 +11187,32 @@
             }
 
             let currentContextMenuTarget = null;
-            async function revertFlagToOriginal(fname) {
+            // Show what a revert would write, without writing it. Filled in
+            // after the menu renders so opening it stays instant.
+            async function fillDefaultValue(fname) {
+                const el = document.getElementById("cm-default-val");
+                if (!el) return;
+                try {
+                    const r = await pywebview.api.get_flag_default(fname);
+                    if (!r || r.value === null || r.value === undefined) {
+                        el.textContent = "no default known";
+                        el.title = "Nothing captured for this flag yet.";
+                        return;
+                    }
+                    el.textContent = r.value === "" ? "(empty)" : String(r.value);
+                    el.title = {
+                        captured: "Captured when you first applied this flag.",
+                        dump: "Read out of your own Roblox by the Dumper.",
+                        guess: "Guessed from the flag name. Use the Dumper's "
+                             + "Get default values for the real one.",
+                    }[r.source] || "";
+                    el.classList.toggle("is-guess", r.source === "guess");
+                } catch (e) {
+                    el.textContent = "";
+                }
+            }
+
+            async function revertFlagToDefault(fname) {
                 try {
                     closeContextMenu();
                     await pywebview.api.revert_flag_to_original(fname);
@@ -10684,13 +11410,14 @@
                         : "Add Bind";
 
                     html += `
-            <!-- Revert to Original -->
+            <!-- Revert to Default -->
             <div class="cm-card">
-              <div class="cm-row" onclick="revertFlagToOriginal('${escHtml(fname)}')" title="Write this flag's captured original value back into the running game">
+              <div class="cm-row" onclick="revertFlagToDefault('${escHtml(fname)}')" title="Write this flag's default value back into the running game">
                 <div style="display:flex; align-items:center; gap:10px;">
                   <span class="cm-icon-x">↺</span>
-                  <span>Revert to Original</span>
+                  <span>Revert to Default</span>
                 </div>
+                <span class="cm-default-val" id="cm-default-val">…</span>
               </div>
             </div>
 
@@ -10766,6 +11493,12 @@
                 if (catcher) catcher.style.display = "block";
 
                 menu.classList.add("visible");
+
+                // Fill the default value after the menu is up, so opening it
+                // never waits on a round trip.
+                if (typeof fillDefaultValue === "function") {
+                    fillDefaultValue(fname);
+                }
             }
 
             // --- Sequence Helpers ---
@@ -11364,40 +12097,539 @@
                 }
             }
 
-            // === Pointer-history settings (Advanced) ===
-            function togglePointerHistory(enabled) {
-                const row = document.getElementById("pointer-history-slider-row");
-                if (row) {
-                    row.style.display = enabled ? "flex" : "none";
-                }
-                if (window.pywebview && pywebview.api) {
-                    pywebview.api.set_pointer_history_enabled(!!enabled);
-                }
+            // === Local Self-Dumper & Roblox Channel Settings ===
+            function applyDumperTabVisibility(_enabled) {
+                const btn = document.getElementById("dumper-tab-btn");
+                if (btn) btn.style.display = "";
             }
 
-            function updatePointerHistoryCountUI(val) {
-                const el = document.getElementById("pointer-history-count-val");
+            function updateDumpKeepUI(val) {
+                const el = document.getElementById("dumper-keep-val");
                 if (el) el.textContent = val;
             }
 
-            function savePointerHistoryCount(val) {
+            function saveDumpKeep(val) {
                 if (window.pywebview && pywebview.api) {
-                    pywebview.api.set_pointer_history_count(parseInt(val));
+                    pywebview.api.set_offset_dump_keep(parseInt(val));
                 }
             }
 
-            function initPointerHistorySettings(settings) {
+            function initOffsetDiscoverySettings(settings) {
                 if (!settings) return;
-                const enabled = !!settings.pointer_history_enabled;
-                const count = settings.pointer_history_count || 3;
-                const toggle = document.getElementById("settings-pointer-history");
-                const slider = document.getElementById("settings-pointer-history-count");
-                const sliderRow = document.getElementById("pointer-history-slider-row");
-                const countLabel = document.getElementById("pointer-history-count-val");
-                if (toggle) toggle.checked = enabled;
-                if (slider) slider.value = count;
-                if (countLabel) countLabel.textContent = count;
-                if (sliderRow) sliderRow.style.display = enabled ? "flex" : "none";
+                const valuesToggle = document.getElementById("dsc-values-toggle");
+                if (valuesToggle) {
+                    valuesToggle.checked = settings.offset_dump_values !== false;
+                }
+                const keep = settings.offset_dump_keep || 1;
+                const keepSlider = document.getElementById("dumper-keep");
+                if (keepSlider) keepSlider.value = keep;
+                updateDumpKeepUI(keep);
+
+                const ch = (settings.roblox_channel || "production").toLowerCase();
+                const sel = document.getElementById("settings-roblox-channel-select");
+                const custom = document.getElementById("settings-roblox-channel-custom");
+                const activeLbl = document.getElementById("settings-roblox-channel-active");
+                if (activeLbl) activeLbl.textContent = ch;
+                if (sel) {
+                    const presets = ["production", "zlive", "znext", "zcanary"];
+                    if (presets.includes(ch)) {
+                        sel.value = ch;
+                        if (custom) custom.style.display = "none";
+                    } else {
+                        sel.value = "custom";
+                        if (custom) {
+                            custom.value = ch;
+                            custom.style.display = "";
+                        }
+                    }
+                }
+                applyDumperTabVisibility(true);
+            }
+
+            // === Dumper tab ===
+            // Its own log cursor. get_logs_since takes the cursor as an
+            // argument and keeps no per-client state, so a second reader is
+            // free: no new Python, no second transport.
+            let dumperLogIndex = 0;
+            let dumperLogTailEpoch = 0;
+            let dumperWatchTimer = null;
+            let dumperLaunchAt = 0;
+            // shortcut: fixed wait, a client that never attaches frees the button after this
+            const DUMPER_LAUNCH_WAIT_MS = 30000;
+
+            function dumperHex(value) {
+                return value ? "0x" + Number(value).toString(16) : "not resolved";
+            }
+
+            function setDumperRow(id, text, cls) {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.textContent = text;
+                el.className = "settings-value" + (cls ? " " + cls : "");
+            }
+
+            async function refreshDumperStatus() {
+                if (!window.pywebview || !pywebview.api) return;
+                let st;
+                try {
+                    st = await pywebview.api.get_discovery_status();
+                } catch (e) {
+                    console.error(e);
+                    return;
+                }
+                if (!st) return;
+
+                setDumperRow("dumper-enabled", st.enabled ? "On" : "Off",
+                             st.enabled ? "ok" : "missing");
+                setDumperRow("dumper-roblox-build",
+                             (st.roblox_build || "no build detected")
+                                 + (st.attached ? " (running)" : " (not running)"),
+                             st.attached ? "ok" : "missing");
+                // One next step at a time: Launch Roblox until a client is
+                // attached, then Scan now. A launch holds the button on
+                // "Starting" so it cannot be pressed twice while Roblox boots.
+                if (st.attached) dumperLaunchAt = 0;
+                const starting = Date.now() - dumperLaunchAt < DUMPER_LAUNCH_WAIT_MS;
+                const launch = document.getElementById("dumper-launch-btn");
+                if (launch) {
+                    launch.style.display = st.attached ? "none" : "flex";
+                    launch.disabled = starting;
+                    launch.textContent = starting ? "Starting Roblox…" : "Launch Roblox";
+                }
+                const scan = document.getElementById("dsc-go");
+                if (scan) scan.style.display = st.attached ? "" : "none";
+                setDumperRow("dumper-source-build", st.source_build || "unknown");
+                const label = (typeof RVC_SOURCE_LABEL === "object"
+                    && st.source_id && RVC_SOURCE_LABEL[st.source_id])
+                    ? RVC_SOURCE_LABEL[st.source_id].text
+                    : (st.source_id || "not loaded yet");
+                setDumperRow("dumper-source", label,
+                             (st.source_id === "live_discovery" || st.source_id === "disk_cache") ? "ok" : "");
+                let layout = "Pointer " + dumperHex(st.pointer);
+                if (st.to_flag || st.to_value) {
+                    layout += ", ToFlag " + dumperHex(st.to_flag)
+                            + ", ToValue " + dumperHex(st.to_value);
+                } else if (!st.pointer) {
+                    layout = "Not dumped yet — click Auto-Dump Now";
+                }
+                setDumperRow("dumper-layout", layout, st.pointer ? "ok" : "");
+                setDumperRow("dumper-flag-count", String(st.flag_count || 0));
+                setDumperRow("dumper-generated", st.generated_at
+                    ? new Date(st.generated_at * 1000).toLocaleString()
+                    : "never");
+            }
+
+            // Only the lines the scan emits. The [discovery] prefix is the
+            // whole filter contract. The replace flag is ignored on purpose:
+            // this pane's last rendered line is not necessarily the line being
+            // replaced, so an occasional duplicate is accepted instead.
+            async function pollDumperLogs() {
+                const pane = document.getElementById("dumper-log");
+                if (!pane || !window.pywebview || !pywebview.api) return;
+                try {
+                    const result = await pywebview.api.get_logs(
+                        dumperLogIndex, dumperLogTailEpoch);
+                    if (result && result.logs && result.logs.length > 0) {
+                        for (const entry of result.logs) {
+                            if (!entry.msg || entry.msg.indexOf("[discovery]") === -1) {
+                                continue;
+                            }
+                            const line = document.createElement("div");
+                            line.className = "log-line " + getLogClass(entry.color);
+                            line.textContent = entry.msg;
+                            pane.appendChild(line);
+                        }
+                        dumperLogIndex = result.total;
+                        pane.scrollTop = pane.scrollHeight;
+                    }
+                    if (result && typeof result.tail_epoch === "number") {
+                        dumperLogTailEpoch = result.tail_epoch;
+                    }
+                } catch (e) {
+                    console.error(e);
+                }
+            }
+
+            function startDumperWatch() {
+                refreshDumperStatus();
+                pollDumperLogs();
+                if (dumperWatchTimer) return;
+                dumperWatchTimer = setInterval(function () {
+                    pollDumperLogs();
+                    refreshDumperStatus();
+                }, 1000);
+            }
+
+            function stopDumperWatch() {
+                if (!dumperWatchTimer) return;
+                clearInterval(dumperWatchTimer);
+                dumperWatchTimer = null;
+            }
+
+            function setDumperMessage(text) {
+                const el = document.getElementById("dumper-action-msg");
+                if (el) el.textContent = text || "";
+            }
+
+            // Reuses the Editor's own launch path: Roblox starts suspended and
+            // the flags are patched before Hyperion comes up, which is the
+            // state the offsets read cleanest from.
+            async function dumperOpenRoblox() {
+                const btn = document.getElementById("dumper-launch-btn");
+                if (btn) {
+                    btn.disabled = true;
+                    btn.textContent = "Starting Roblox…";
+                }
+                setDumperMessage("Opening Roblox with no flags applied…");
+                try {
+                    // Deliberately NOT launch_and_apply: reading defaults off a
+                    // client FFM has written to would just read FFM's values.
+                    const r = await pywebview.api.launch_roblox_clean();
+                    if (r && r.success) dumperLaunchAt = Date.now();
+                    setDumperMessage((r && r.message) || "");
+                } catch (e) {
+                    console.error(e);
+                    setDumperMessage("Roblox could not be started.");
+                } finally {
+                    // refreshDumperStatus owns the button from here: it frees
+                    // it on failure and swaps it for Scan now on attach.
+                    refreshDumperStatus();
+                }
+            }
+
+            // === Dumper scan animation ===
+            // The counters are real: the scan runs on a worker thread and
+            // publishes its progress, and this polls it. Nothing here is a
+            // fake timer pretending to make progress.
+            const DSC_STAGES = [
+                { key: "regions", label: "Mapping readable memory" },
+                { key: "map",     label: "Locating the flag map" },
+                { key: "walk",    label: "Reading the flag list" },
+                { key: "types",   label: "Recovering flag types" },
+                { key: "values",  label: "Reading flag values" },
+            ];
+            const DSC_PCT = { regions: 8, map: 22, walk: 55, types: 75, values: 96 };
+            let dscTimer = null;
+            let dscSeen = [];
+            let dscSeq = 0;
+
+            // Every name the scan reported since the last poll, not only the
+            // latest one, so the list pours in instead of ticking.
+            function dscFlood(p) {
+                const recent = p.recent || [];
+                const fresh = Math.min((p.seq || 0) - dscSeq, recent.length);
+                dscSeq = p.seq || 0;
+                if (fresh > 0) dscPushStream(...recent.slice(-fresh));
+            }
+
+            function dscBuildRows(withValues) {
+                const stages = DSC_STAGES.filter(
+                    (s) => s.key !== "values" || withValues);
+                document.getElementById("dsc-checks").innerHTML = stages
+                    .map((s) => `
+                        <div class="rvc-row" id="dsc-row-${s.key}">
+                          <div class="rvc-ico pending" id="dsc-ico-${s.key}"></div>
+                          <span class="rvc-label">${s.label}</span>
+                          <span class="rvc-value" id="dsc-val-${s.key}"></span>
+                        </div>`).join("");
+                stages.forEach((s, i) => setTimeout(() => {
+                    const r = document.getElementById("dsc-row-" + s.key);
+                    if (r) r.classList.add("visible");
+                }, i * 70));
+            }
+
+            // Mirrors rvcSetRow: the row carries the state class too, and a
+            // finished row gets its glyph.
+            function dscSetRow(key, state, value) {
+                const ico = document.getElementById("dsc-ico-" + key);
+                const row = document.getElementById("dsc-row-" + key);
+                const val = document.getElementById("dsc-val-" + key);
+                if (!ico || !row) return;
+                ico.className = "rvc-ico " + state;
+                row.className = "rvc-row visible " + state;
+                ico.textContent =
+                    state === "ok" ? "✓" :
+                    state === "fail" ? "✗" :
+                    state === "warn" ? "!" : "";
+                if (val && value !== undefined) val.textContent = value;
+            }
+
+            // A short rolling list of what the scan is touching right now.
+            function dscPushStream(...texts) {
+                texts.forEach((text) => {
+                    if (text && dscSeen[dscSeen.length - 1] !== text) dscSeen.push(text);
+                });
+                dscSeen = dscSeen.slice(-5);
+                const el = document.getElementById("dsc-stream");
+                if (!el) return;
+                el.innerHTML = dscSeen
+                    .map((t, i) => `<div class="dsc-stream-line"${
+                        i === dscSeen.length - 1 ? ' data-head="1"' : ""
+                    }>${escHtml(t)}</div>`).join("");
+            }
+
+            function dscShow(phase) {
+                const idle = document.getElementById("dsc-idle");
+                const run = document.getElementById("dsc-run");
+                const card = document.getElementById("dsc-card");
+                if (!idle || !run || !card) return;
+                idle.style.display = phase === "idle" ? "flex" : "none";
+                run.style.display = phase === "run" ? "flex" : "none";
+                card.classList.toggle("busy", phase === "run");
+                card.classList.toggle("settled", phase === "done" || phase === "failed");
+                card.classList.toggle("done-ok", phase === "done");
+                card.classList.toggle("done-warn", phase === "failed");
+                const res = document.getElementById("dsc-result");
+                if (res) res.classList.toggle("visible", phase === "done" || phase === "failed");
+            }
+
+            // A poll can land on any stage, so everything before the current
+            // one is marked done rather than only the step just finished.
+            function dscMarkBefore(stage) {
+                const order = DSC_STAGES.map((s) => s.key);
+                const upto = order.indexOf(stage);
+                order.forEach((k, i) => {
+                    if (i < upto && document.getElementById("dsc-row-" + k)) {
+                        const row = document.getElementById("dsc-row-" + k);
+                        if (!row.classList.contains("ok")) dscSetRow(k, "ok");
+                    }
+                });
+            }
+
+            function dscApply(p) {
+                const rawStage = p.stage || "regions";
+                const stage = rawStage === "reading_values" ? "values"
+                    : (["checking", "launching", "waiting_process", "waiting_base", "waiting_flags"].includes(rawStage) ? "regions"
+                    : (rawStage === "saving" || rawStage === "cleaning_up" ? "values" : rawStage));
+                dscMarkBefore(stage);
+                const runLbl = document.getElementById("dsc-run-label");
+                if (runLbl && p.message) runLbl.textContent = p.message;
+                let n = 0, unit = "flags";
+                if (stage === "regions") {
+                    n = p.regions || p.flag_count || 0; unit = p.regions ? "regions" : "flags";
+                    dscSetRow("regions", "running", p.message || "");
+                } else if (stage === "map") {
+                    dscSetRow("regions", "ok", (p.regions || 0) + " regions");
+                    dscSetRow("map", "ok", "0x" + Number(p.pointer || 0).toString(16));
+                    dscPushStream("ToFlag 0x" + Number(p.to_flag || 0).toString(16)
+                        + "  ToValue 0x" + Number(p.to_value || 0).toString(16));
+                } else if (stage === "walk") {
+                    n = p.exported || 0;
+                    dscSetRow("regions", "ok", (p.regions || 0) + " regions");
+                    dscSetRow("map", "ok");
+                    dscSetRow("walk", "running", (p.walked || 0) + " walked");
+                    dscFlood(p);
+                } else if (stage === "types") {
+                    n = p.typed || 0; unit = "typed";
+                    dscSetRow("walk", "ok", (p.exported || n) + " flags");
+                    dscSetRow("types", "running", n + " / " + (p.total || 0));
+                    dscFlood(p);
+                } else if (stage === "values") {
+                    n = p.read || p.values_read || p.flag_count || 0; unit = "values";
+                    dscSetRow("walk", "ok");
+                    dscSetRow("types", "ok");
+                    dscSetRow("values", "running", n + " / " + (p.total || p.flag_count || 0));
+                    dscFlood(p);
+                }
+                const num = document.getElementById("dsc-num");
+                if (num && n) num.textContent = Number(n).toLocaleString("en-US");
+                const lbl = document.getElementById("dsc-num-label");
+                if (lbl) lbl.textContent = unit;
+                const bar = document.getElementById("dsc-progress");
+                const pct = typeof p.progress === "number" && p.progress > 0 ? p.progress : (DSC_PCT[stage] || 0);
+                if (bar) bar.style.width = pct + "%";
+            }
+
+            // Landing the scan: the remaining rows close one at a time, the
+            // card gets a sweep, then the running phase lifts out and the
+            // result drops in. A scan that ends in one poll used to jump
+            // straight to the finished state with no animation at all.
+            function dscFinish(p) {
+                clearInterval(dscTimer);
+                dscTimer = null;
+                const ok = p.state === "done";
+                const state = ok ? "ok" : "warn";
+                const card = document.getElementById("dsc-card");
+                const bar = document.getElementById("dsc-progress");
+                if (bar) bar.style.width = "100%";
+
+                let step = 0;
+                DSC_STAGES.forEach(({ key }) => {
+                    const row = document.getElementById("dsc-row-" + key);
+                    if (!row || row.classList.contains(state)) return;
+                    setTimeout(() => dscSetRow(key, state), step * 90);
+                    step++;
+                });
+
+                document.getElementById("dsc-result-title").textContent = ok
+                    ? "Offsets read from your Roblox"
+                    : "Local read did not complete";
+                document.getElementById("dsc-result-detail").textContent =
+                    p.message || "";
+
+                const run = document.getElementById("dsc-run");
+                const res = document.getElementById("dsc-result");
+                setTimeout(() => {
+                    if (card) card.classList.add("sealing");
+                    if (run) run.classList.add("dsc-out");
+                    setTimeout(() => {
+                        if (card) card.classList.remove("sealing");
+                        if (run) run.classList.remove("dsc-out");
+                        dscShow(ok ? "done" : "failed");
+                        if (res) {
+                            res.classList.remove("dsc-in");
+                            void res.offsetWidth;  // restart the animation
+                            res.classList.add("dsc-in");
+                        }
+                    }, 300);
+                }, step * 90 + 240);
+                refreshDumperStatus();
+            }
+
+            let autodumpChoiceCaller = "dumper";
+
+            function autodumpOpenChoice(info, caller) {
+                autodumpChoiceCaller = caller || "dumper";
+                const modal = document.getElementById("autodump-choice-modal");
+                const detail = document.getElementById("autodump-choice-detail");
+                if (detail && info && info.dirty_reason) {
+                    detail.textContent = info.dirty_reason
+                        + " Restart cleanly in the background so captured defaults reflect untouched values, or dump the live session without closing Roblox.";
+                }
+                if (modal) modal.style.display = "flex";
+            }
+
+            function autodumpCloseChoice() {
+                const modal = document.getElementById("autodump-choice-modal");
+                if (modal) modal.style.display = "none";
+            }
+
+            async function autodumpChoose(mode) {
+                autodumpCloseChoice();
+                if (autodumpChoiceCaller === "rvc") {
+                    rvcStartAutoDump(mode);
+                } else {
+                    await triggerOneClickAutoDump(mode);
+                }
+            }
+
+            async function triggerOneClickAutoDump(modeOverride) {
+                if (dscTimer) return;
+                dscSeen = [];
+                dscSeq = 0;
+                const withValues =
+                    document.getElementById("dsc-values-toggle")?.checked !== false;
+                dscBuildRows(withValues);
+                dscPushStream("");
+                const num = document.getElementById("dsc-num");
+                if (num) num.textContent = "0";
+                const stream = document.getElementById("dsc-stream");
+                if (stream) stream.innerHTML = "";
+
+                let started;
+                try {
+                    started = await pywebview.api.start_auto_dump(modeOverride || "auto", withValues);
+                } catch (e) {
+                    console.error(e);
+                    started = { state: "failed", message: "Auto-Dump could not start." };
+                }
+                if (started && started.state === "needs_choice") {
+                    autodumpOpenChoice(started, "dumper");
+                    return;
+                }
+                dscShow("run");
+                if (!started || (started.state !== "started" && started.state !== "running")) {
+                    dscFinish({ state: "failed", message: (started && started.message) || "Auto-Dump could not start." });
+                    return;
+                }
+                dscTimer = setInterval(async () => {
+                    let p;
+                    try {
+                        p = await pywebview.api.get_auto_dump_progress();
+                    } catch (e) {
+                        return;
+                    }
+                    if (!p) return;
+                    if (p.state === "running") {
+                        dscApply(p);
+                    } else if (p.state === "done" || p.state === "failed" || p.state === "cancelled") {
+                        dscApply(p);
+                        dscFinish(p);
+                        if (typeof updateVersionStatus === "function") updateVersionStatus();
+                        if (typeof refreshConfig === "function") refreshConfig();
+                    }
+                }, 140);
+            }
+
+            async function dumperScanNow() {
+                if (dscTimer) return;
+                dscSeen = [];
+                dscSeq = 0;
+                const withValues =
+                    !!document.getElementById("dsc-values-toggle")?.checked;
+                dscBuildRows(withValues);
+                dscPushStream("");
+                document.getElementById("dsc-num").textContent = "0";
+                document.getElementById("dsc-stream").innerHTML = "";
+                dscShow("run");
+                let started;
+                try {
+                    started = await pywebview.api.start_discovery_scan(withValues);
+                } catch (e) {
+                    console.error(e);
+                    started = { success: false, message: "The scan could not start." };
+                }
+                if (!started || !started.success) {
+                    dscFinish({ state: "failed", message: (started && started.message) || "" });
+                    return;
+                }
+                dscTimer = setInterval(async () => {
+                    let p;
+                    try {
+                        p = await pywebview.api.get_scan_progress();
+                    } catch (e) {
+                        return;
+                    }
+                    if (!p) return;
+                    if (p.state === "running") {
+                        dscApply(p);
+                    } else if (p.state === "done" || p.state === "failed") {
+                        dscApply(p);
+                        dscFinish(p);
+                    }
+                }, 120);
+            }
+
+            function toggleDumpValues(on) {
+                if (window.pywebview && pywebview.api) {
+                    pywebview.api.set_offset_dump_values(!!on);
+                }
+            }
+
+            async function dumperProbeTypes() {
+                const btn = document.getElementById("dumper-types-btn");
+                if (btn) btn.disabled = true;
+                setDumperMessage("Grouping flags by descriptor…");
+                try {
+                    const r = await pywebview.api.probe_flag_types();
+                    setDumperMessage((r && r.message) || "");
+                } catch (e) {
+                    console.error(e);
+                    setDumperMessage("The probe could not run.");
+                } finally {
+                    if (btn) btn.disabled = false;
+                }
+            }
+
+            async function dumperExport(fmt) {
+                setDumperMessage("Choose where to save…");
+                try {
+                    const r = await pywebview.api.export_offsets_to_file(fmt);
+                    setDumperMessage((r && r.message) || "");
+                } catch (e) {
+                    console.error(e);
+                    setDumperMessage("The export could not be written.");
+                }
             }
 
             // === Matrix Canvas Animation Engine ===

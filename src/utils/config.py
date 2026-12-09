@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 
-# ─── Settings integrity (HMAC over ads_enabled || version || install_id) ───
+# ─── Settings checksum (HMAC over aux_key || version || install_id) ───
 # Shard A lives here; Shard B is contributed by api.py at module import time.
 _HMAC_SHARD_A = bytes([224, 164, 215, 39, 107, 189, 15, 231, 248, 71, 138, 113, 80, 194, 131, 144, 143, 184, 59, 158, 64, 192, 126, 236, 54, 163, 129, 153, 173, 116, 45, 166])
 _HMAC_SHARD_B = bytes(32)
@@ -26,10 +26,10 @@ def _hmac_key():
 
 
 def _hmac_fingerprint():
-    """8-byte hex of the current key. Stable within a build, rotates when
+    """8-byte hex of the current key. Stable within a build, updates when
     build_finalize.py generates a fresh key for a new release. Stored in
-    settings.json so we can recognize a key rotation as an update event
-    rather than tamper."""
+    settings.json so we can recognize a key change as an update event
+    rather than corruption."""
     return hashlib.sha256(_hmac_key()).hexdigest()[:16]
 
 
@@ -47,11 +47,9 @@ _HMAC_WATCHDOG = {
     'last_ok_ts': None,
     'tripped': False,
     'startup_grace_sec': 15.0,
-    # NOTE (v4.0.4): pinned to +inf so the frontend heartbeat can no
-    # longer flip 'tripped'. Prior 60.0 s value produced false-positive
-    # Apply refusals for legitimate users whose ad iframes had zero
-    # bounding-rect area (narrow window, network variance, no-fill).
-    # Ticks are still recorded so watchdog telemetry stays observable.
+    # Pinned to +inf (v4.0.4) so a missing frontend heartbeat can never
+    # flip 'tripped' and refuse Apply; the old 60 s value caused false
+    # refusals. Ticks are still recorded so the telemetry stays observable.
     'absence_tolerance_sec': float('inf'),
 }
 
@@ -134,8 +132,8 @@ class Config:
     HISTORY_FILE = APP_DIR / "fflags_history.json"
     LAST_VERSION_FILE = APP_DIR / "last_version.txt"
     FFLAGS_FILE = APP_DIR / "FFlags.h"
-    # Persistent registry of all flag names known to live in either the bank or .data,
-    # keyed by the imtheo Pointer offset (which changes per Roblox build).
+    # Persistent registry of all flag names known to live in .data,
+    # keyed by the FFlagList Pointer offset (which changes per Roblox build).
     KNOWN_FLAGS_FILE = APP_DIR / "known_flags.json"
 
     DEFAULT_SETTINGS = {
@@ -165,8 +163,16 @@ class Config:
         "scheduled_apply_delay": 0,
         # Pointer-history rollover: keeps N old offsets_cache versions so
         # users on an older Roblox build can fall back to a matching pointer set.
-        "pointer_history_enabled": False,
-        "pointer_history_count": 3,
+        # How many offset dumps to keep on disk, counting the current one.
+        # A dump is ~2.9 MB, so 1 (replace in place) is the default. Raising it
+        # keeps older builds around as a fallback for slower Roblox channels.
+        "offset_dump_keep": 1,
+        # Target Roblox deployment channel ("production" by default; e.g. "zlive", "znext")
+        "roblox_channel": "production",
+        # Self-Dumper: always enabled; read FFlag offsets & values directly from Roblox
+        "offset_dump_values": True,
+        "offset_discovery_enabled": True,
+        "auto_self_heal_offsets": True,
         # Version changer ("Fix Roblox"): how a fix is made to stick.
         #   "launch_only"  - FFM launches the matched build directly (default, safe)
         #   "bootstrapper" - FFM handles roblox-player:// web joins (Phase 4)
@@ -215,10 +221,7 @@ class Config:
             return cls.DEFAULT_SETTINGS.copy()
 
         # ─── Update migration ───
-        # Each release rotates the HMAC key. If the stored fingerprint differs
-        # from the current build's fingerprint, this is a legitimate update,
-        # not tamper. Re-sign with the new key transparently. The user never
-        # notices.
+        # Stored fingerprint may legitimately differ on build update (re-sign safely).
         stored_fp = loaded.get('_key_fp')
         current_fp = _hmac_fingerprint()
         if stored_fp is not None and stored_fp != current_fp:
@@ -249,10 +252,10 @@ class Config:
 
     @classmethod
     def verify_settings_integrity(cls):
-        """Returns True if the on-disk settings.json's _integrity matches the
+        """Returns True if the on-disk settings.json's checksum matches the
         current build's HMAC key. Missing file / missing field / foreign-build
-        signature all count as 'not tampered' (legitimate first-run, post-
-        update, or schema-migration scenarios)."""
+        signature all count as valid (legitimate first-run, post-update, or
+        schema-migration scenarios)."""
         if not cls.SETTINGS_FILE.exists():
             return True
         try:
@@ -264,9 +267,8 @@ class Config:
         if stored is None:
             return True
         stored_fp = blob.pop('_key_fp', None)
-        # If the stored fingerprint is missing or from a different build, the
-        # signature is necessarily invalid — but it's not tamper. load_settings
-        # will have already triggered a re-sign on the next call.
+        # Foreign-build or missing fingerprint is expected across upgrades;
+        # load_settings triggers re-signing on the next call.
         if stored_fp != _hmac_fingerprint():
             return True
         expected = _compute_integrity(blob, cls.APP_DIR)

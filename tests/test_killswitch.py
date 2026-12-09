@@ -94,10 +94,24 @@ class KillswitchBackendTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["reason"], "not_found")
 
-    def test_revert_string_flag_not_memory_writable(self):
+    def test_revert_string_flag_without_a_default_has_nothing_to_write(self):
+        """A string is no longer refused for being a string.
+
+        It is refused here because nothing ever captured what this flag held,
+        which is a different answer and a different message. The string case
+        itself lives in tests/test_revert_string_flags.py.
+        """
         fm = self._fm()
         fm.user_flags = [{"name": "S", "value": "x", "type": "string", "enabled": True}]
         res = fm.revert_one_to_original("S")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "no_original")
+
+    def test_revert_untyped_flag_not_memory_writable(self):
+        fm = self._fm()
+        fm.user_flags = [{"name": "U", "value": "x", "type": "unknown",
+                          "enabled": True, "original_value": "1"}]
+        res = fm.revert_one_to_original("U")
         self.assertFalse(res["ok"])
         self.assertEqual(res["reason"], "not_memory_writable")
 

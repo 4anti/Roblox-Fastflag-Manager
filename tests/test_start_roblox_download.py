@@ -89,10 +89,6 @@ def test_worker_downloads_latest_production_not_offsets_target(api, monkeypatch,
                         staticmethod(lambda: []))
     monkeypatch.setattr(deployment, "get_latest_production_guid",
                         lambda: "version-newLATEST")
-    # Offset dump targets a DIFFERENT older build than roblox latest — the
-    # download must ignore this and follow Roblox CDN's truth.
-    monkeypatch.setattr(offset_loader, "fetch_latest_build",
-                        lambda: "version-STALE_mirror")
 
     pruned = _mock_prune(monkeypatch)
     seen_targets: list[str] = []
@@ -137,8 +133,8 @@ def test_download_never_downgrades_when_installed_is_ahead_of_offsets(api, monke
                         staticmethod(lambda: "version-newLATEST"))
     monkeypatch.setattr(deployment, "get_latest_production_guid",
                         lambda: "version-newLATEST")
-    monkeypatch.setattr(offset_loader, "fetch_latest_build",
-                        lambda: "version-STALE_mirror")  # ignored
+
+    pruned = _mock_prune(monkeypatch)
 
     pruned = _mock_prune(monkeypatch)
 
@@ -165,10 +161,12 @@ def test_loading_status_exposes_new_source_health_fields(api, monkeypatch):
     api._init_error = None
     api.settings = {}
 
-    monkeypatch.setattr(offset_loader, "last_source_id", lambda: "imtheo_requests")
+    monkeypatch.setattr(offset_loader, "last_source_id", lambda: "live_discovery")
     monkeypatch.setattr(offset_loader, "is_baseline_stale", lambda: False)
     monkeypatch.setattr(offset_loader, "last_source_build",
                         lambda: "version-90f2fddd3b244ff6")
+    monkeypatch.setattr(offset_loader, "session_flags", lambda: {"F": {}})
+    monkeypatch.setattr(offset_loader, "cached_status", lambda: {"exists": True, "flag_count": 1})
     monkeypatch.setattr(RobloxManager, "get_roblox_version_string",
                         staticmethod(lambda: "version-90f2fddd3b244ff6"))
     monkeypatch.setattr(deployment, "get_latest_production_guid",
@@ -178,12 +176,14 @@ def test_loading_status_exposes_new_source_health_fields(api, monkeypatch):
 
     assert status["roblox_is_latest"] is True
     assert status["offsets_current"] is True
+    assert status["offsets_match"] is True
+    assert status["needs_dump"] is False
     assert status["source_healthy"] is True
     assert status["latest_production"] == "version-90f2fddd3b244ff6"
     assert status["version_card"] == "aligned"
 
 
-def test_loading_status_flags_source_unhealthy_when_on_github_fallback(api, monkeypatch):
+def test_loading_status_flags_needs_dump_when_stale_cache(api, monkeypatch):
     class _FM:
         offsets_loaded = True
         offsets_loading = False
@@ -192,10 +192,12 @@ def test_loading_status_flags_source_unhealthy_when_on_github_fallback(api, monk
     api._init_error = None
     api.settings = {}
 
-    monkeypatch.setattr(offset_loader, "last_source_id", lambda: "github_requests")
+    monkeypatch.setattr(offset_loader, "last_source_id", lambda: "disk_cache")
     monkeypatch.setattr(offset_loader, "is_baseline_stale", lambda: False)
     monkeypatch.setattr(offset_loader, "last_source_build",
                         lambda: "version-STALE")
+    monkeypatch.setattr(offset_loader, "session_flags", lambda: {})
+    monkeypatch.setattr(offset_loader, "cached_status", lambda: {"exists": True, "build_version": "version-STALE", "flag_count": 500})
     monkeypatch.setattr(RobloxManager, "get_roblox_version_string",
                         staticmethod(lambda: "version-CURRENT"))
     monkeypatch.setattr(deployment, "get_latest_production_guid",
@@ -203,13 +205,14 @@ def test_loading_status_flags_source_unhealthy_when_on_github_fallback(api, monk
 
     status = api.get_loading_status()
 
-    assert status["source_healthy"] is False   # on github mirror
-    assert status["offsets_current"] is False  # mirror is stale
+    assert status["source_healthy"] is False   # cache build doesn't match running build
+    assert status["offsets_match"] is False
+    assert status["needs_dump"] is True
     assert status["roblox_is_latest"] is True  # user's roblox is fine
-    assert status["version_card"] == "offsets_lagging"
+    assert status["version_card"] == "needs_dump"
 
 
-def test_loading_status_needs_update_when_install_behind_cdn(api, monkeypatch):
+def test_loading_status_needs_dump_when_install_differs_from_dump(api, monkeypatch):
     class _FM:
         offsets_loaded = True
         offsets_loading = False
@@ -218,18 +221,21 @@ def test_loading_status_needs_update_when_install_behind_cdn(api, monkeypatch):
     api._init_error = None
     api.settings = {}
 
-    monkeypatch.setattr(offset_loader, "last_source_id", lambda: "imtheo_requests")
+    monkeypatch.setattr(offset_loader, "last_source_id", lambda: "live_discovery")
     monkeypatch.setattr(offset_loader, "is_baseline_stale", lambda: False)
     monkeypatch.setattr(offset_loader, "last_source_build",
                         lambda: "version-LATEST")
+    monkeypatch.setattr(offset_loader, "session_flags", lambda: {"F": {}})
+    monkeypatch.setattr(offset_loader, "cached_status", lambda: {"exists": True, "flag_count": 500})
     monkeypatch.setattr(RobloxManager, "get_roblox_version_string",
                         staticmethod(lambda: "version-OLD"))
     monkeypatch.setattr(deployment, "get_latest_production_guid",
                         lambda: "version-LATEST")
 
     status = api.get_loading_status()
-    assert status["version_card"] == "needs_roblox_update"
+    assert status["version_card"] == "needs_dump"
     assert status["version_mismatch"] is True
+    assert status["roblox_is_latest"] is False
 
 
 def test_download_installs_into_stock_when_stock_exists(api, monkeypatch, tmp_path):

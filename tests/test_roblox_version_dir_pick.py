@@ -124,3 +124,23 @@ def test_resolve_download_root_creates_stock_when_nothing_installed(tmp_path, mo
     root = RobloxManager.resolve_download_versions_root()
     assert root == str(local / "Roblox" / "Versions")
     assert os.path.isdir(root)
+
+
+def test_studio_build_is_never_a_writable_version_dir(tmp_path, monkeypatch):
+    """Studio is a sibling version-* folder in the stock tree. It must never be
+    enumerated as somewhere FFM writes ClientAppSettings.json."""
+    local = tmp_path / "Local"
+    stock = local / "Roblox" / "Versions"
+    player = _mk_player(stock, "version-PLAYER",
+                        exe_mtime=time.time(), dir_mtime=time.time())
+    studio = stock / "version-STUDIO"
+    studio.mkdir(parents=True)
+    (studio / "RobloxStudioBeta.exe").write_bytes(b"x")
+
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(RobloxManager, "get_running_version_dir",
+                        staticmethod(lambda: None))
+
+    assert RobloxManager.get_writable_version_dirs() == [str(player)]
+    assert str(studio) not in RobloxManager.get_all_roblox_version_dirs()
+    assert RobloxManager.get_roblox_version_dir() == str(player)

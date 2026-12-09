@@ -710,7 +710,9 @@ class RobloxManager:
         if not all_dirs:
             return False, "No Roblox version directories found"
         all_dirs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-        target = [all_dirs[0]]
+        # The build about to launch wins over "newest folder" so the startup
+        # verify reads the same file we wrote.
+        target = [prefer] if prefer else [all_dirs[0]]
         success, errors = RobloxManager._write_flags_to_dirs(
             flags_dict, target, merge=True,
         )
@@ -823,6 +825,9 @@ class RobloxManager:
         self.is_attached = False
         self.attach_time = 0
         self.base_address = 0
+        # Image size of RobloxPlayerBeta.exe, learned alongside the base on the
+        # Toolhelp32 path. Only the local offset scan needs it; 0 means unknown.
+        self.module_size = 0
         self._lock = threading.Lock()
         # Reuse VirtualAllocEx buffers for heap-backed std::string flags so the
         # 5s watchdog re-enforcement doesn't allocate a fresh buffer every cycle.
@@ -839,32 +844,71 @@ class RobloxManager:
             log(f"[!] SyscallManager init failed: {e} — falling back to standard NtWrite", (255, 200, 100))
             self.syscall_manager = None
 
-    def kill_roblox(self):
-        """Kill all running Roblox processes."""
-        killed = 0
+    @staticmethod
+    def find_all_roblox_pids(exe="robloxplayerbeta.exe"):
+        """Return PIDs for every live process whose executable matches `exe`."""
+        pids = []
+        target = (exe or "robloxplayerbeta.exe").lower()
         try:
             snapshot = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
             if snapshot == INVALID_HANDLE:
-                return 0
-            
+                return pids
             entry = PROCESSENTRY32W()
             entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-            
             if _k32.Process32FirstW(snapshot, ctypes.byref(entry)):
                 while True:
-                    if entry.szExeFile.lower() == "robloxplayerbeta.exe":
-                        pid = entry.th32ProcessID
-                        h = _k32.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
-                        if h:
-                            _k32.TerminateProcess(h, 0)
-                            _k32.CloseHandle(h)
-                            killed += 1
+                    if entry.szExeFile.lower() == target and entry.th32ProcessID:
+                        pids.append(int(entry.th32ProcessID))
                     if not _k32.Process32NextW(snapshot, ctypes.byref(entry)):
                         break
             _k32.CloseHandle(snapshot)
         except Exception:
             pass
-        
+        return pids
+
+    @staticmethod
+    def terminate_pids(pids):
+        """Terminate only the specified PIDs. Returns the count terminated."""
+        killed = 0
+        for pid in pids or ():
+            try:
+                h = _k32.OpenProcess(0x0001, False, int(pid))  # PROCESS_TERMINATE
+                if h:
+                    if _k32.TerminateProcess(h, 0):
+                        killed += 1
+                    _k32.CloseHandle(h)
+            except Exception:
+                continue
+        return killed
+
+    @staticmethod
+    def hide_roblox_windows(pids=None):
+        """Hide any top-level visible windows owned by the given Roblox PIDs."""
+        target_pids = set(pids if pids is not None else RobloxManager.find_all_roblox_pids())
+        if not target_pids:
+            return 0
+        hidden = 0
+        try:
+            enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def _cb(hwnd, _lparam):
+                nonlocal hidden
+                proc_id = ctypes.c_ulong(0)
+                ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
+                if proc_id.value in target_pids and ctypes.windll.user32.IsWindowVisible(hwnd):
+                    ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+                    hidden += 1
+                return True
+
+            ctypes.windll.user32.EnumWindows(enum_proc_t(_cb), 0)
+        except Exception:
+            pass
+        return hidden
+
+    def kill_roblox(self):
+        """Kill all running Roblox processes."""
+        killed = self.terminate_pids(RobloxManager.find_all_roblox_pids())
+
         # Reset state
         if self._h_process:
             _k32.CloseHandle(self._h_process)
@@ -872,32 +916,19 @@ class RobloxManager:
         self.pid = None
         self.is_attached = False
         self.base_address = 0
+        self.module_size = 0
 
         return killed
 
     @staticmethod
-    def is_roblox_running():
-        """True if a RobloxPlayerBeta.exe process is currently alive — regardless
-        of whether its game window is up yet. Lets callers tell 'Roblox never
-        started' apart from 'Roblox is running but we couldn't attach'."""
-        try:
-            snapshot = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-            if snapshot == INVALID_HANDLE:
-                return False
-            entry = PROCESSENTRY32W()
-            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-            found = False
-            if _k32.Process32FirstW(snapshot, ctypes.byref(entry)):
-                while True:
-                    if entry.szExeFile.lower() == "robloxplayerbeta.exe":
-                        found = True
-                        break
-                    if not _k32.Process32NextW(snapshot, ctypes.byref(entry)):
-                        break
-            _k32.CloseHandle(snapshot)
-            return found
-        except Exception:
-            return False
+    def is_roblox_running(exe="robloxplayerbeta.exe"):
+        """True if a process named `exe` is currently alive — regardless of
+        whether its game window is up yet. Lets callers tell 'Roblox never
+        started' apart from 'Roblox is running but we couldn't attach'.
+
+        The default stays the player, because callers use it to decide whether a
+        launch succeeded. Pass "robloxstudiobeta.exe" to ask about Studio."""
+        return bool(RobloxManager.find_all_roblox_pids(exe=exe))
 
     @staticmethod
     def _launch_error_reason(err):
@@ -938,6 +969,21 @@ class RobloxManager:
             pass
         return None
 
+    def attach_pid(self, pid):
+        """Attach directly to an explicit RobloxPlayerBeta.exe PID (works when hidden)."""
+        if not pid or int(pid) not in RobloxManager.find_all_roblox_pids():
+            self.reset()
+            return False
+        pid = int(pid)
+        if self.pid != pid:
+            self._close_handle()
+            self.base_address = 0
+            self.module_size = 0
+            self.attach_time = time.time()
+        self.pid = pid
+        self.is_attached = True
+        return True
+
     def attach(self):
         """Find Roblox and attach for external write."""
         pid = self.find_roblox_process()
@@ -949,6 +995,7 @@ class RobloxManager:
         if self.pid != pid:
             self._close_handle()
             self.base_address = 0
+            self.module_size = 0
             self.attach_time = time.time()
 
         self.pid = pid
@@ -962,6 +1009,7 @@ class RobloxManager:
         self.is_attached = False
         self.attach_time = 0
         self.base_address = 0
+        self.module_size = 0
         self.invalidate_live_cache()
 
     def _close_handle(self):
@@ -1191,6 +1239,7 @@ class RobloxManager:
                     while True:
                         if me.szModule.lower() == "robloxplayerbeta.exe":
                             self.base_address = ctypes.cast(me.modBaseAddr, ctypes.c_void_p).value or 0
+                            self.module_size = int(me.modBaseSize or 0)
                             _k32.CloseHandle(snap)
                             log(f"[+] Roblox base (Toolhelp32): 0x{self.base_address:X}", (100, 255, 100))
                             return self.base_address
@@ -1278,13 +1327,7 @@ class RobloxManager:
             return self._scan_live_flags_impl(target_names, force_rescan)
 
     def _scan_live_flags_impl(self, target_names: list[str] | None = None, force_rescan: bool = False) -> dict[str, list[dict]]:
-        """Resolve live flag addresses purely from Imtheo's RVA map (+ disk cache).
-
-        Imtheo-only after the FlogBank removal: every entry is a single
-        ``base + RVA`` address in the .data arena. Hyperion-locked pages will
-        return False from ``write_flag_at_address`` and the JSON path covers
-        them.
-        """
+        """Resolve live flag addresses from local self-dump RVAs (+ disk cache)."""
         global _live_flag_cache, _live_flag_cache_pid
         if not force_rescan and _live_flag_cache_pid == self.pid and _live_flag_cache:
             return _live_flag_cache
@@ -1306,10 +1349,10 @@ class RobloxManager:
                 "abs_addr": data["abs_addr"],
                 "full_name": data["full_name"],
                 "type": data["type"],
-                "source": "imtheo",
+                "source": data.get("source", "live_discovery"),
             }]
 
-        log(f"[+] Live scan resolved {len(live_addrs)} flags via Imtheo RVAs",
+        log(f"[+] Live scan resolved {len(live_addrs)} flags via local RVAs",
             (100, 255, 100))
 
         if live_addrs:
@@ -1319,18 +1362,17 @@ class RobloxManager:
         return live_addrs
 
     def _fetch_offset_sources(self, clean_targets=None):
-        """Resolve flag RVAs + FFlagList struct offsets via offset_loader.
-
-        Imtheo FFlags.hpp is the sole offset source (+ disk cache on failure).
-        """
+        """Resolve flag RVAs + FFlagList struct offsets via local offset_loader."""
         from src.core import offset_loader
         base = self.get_roblox_base()
         if not base:
             return {}, {}
+        build_ver = self.get_running_build_string() or RobloxManager.get_roblox_version_string()
         return offset_loader.load_offsets(
             base_addr=base,
-            build_version=RobloxManager.get_roblox_version_string(),
+            build_version=build_ver,
             user_flag_clean_names=clean_targets,
+            reader=self,
         )
 
     def get_live_flag_address(self, flag_name):
@@ -1513,6 +1555,12 @@ class RobloxManager:
         if not self._h_process:
             return None
         
+        if flag_type == "string":
+            # Same layout the dumper reads, so a reverted string can be
+            # verified instead of always reporting itself unverified.
+            from src.core.offset_discovery import _read_std_string
+            raw = _read_std_string(self, abs_addr)
+            return None if raw is None else raw.decode("utf-8", errors="replace")
         if flag_type == "bool":
             size = 1
         elif flag_type == "int":
@@ -1550,7 +1598,7 @@ class RobloxManager:
         latest = None
         try:
             from src.core.version_changer import deployment, fixer
-            latest = deployment.get_latest_production_guid()
+            latest = deployment.get_latest_channel_guid()
             if latest and not RobloxManager.is_roblox_running():
                 fixer.prune_stock_non_production(latest)
             if latest:
@@ -1572,8 +1620,8 @@ class RobloxManager:
             
         log("[*] Launching Roblox...", (100, 255, 255))
 
-        from src.core.version_changer.channel import pin_production_channel
-        pin_production_channel()
+        from src.core.version_changer.channel import pin_configured_channel
+        pin_configured_channel()
 
         si = STARTUPINFOW()
         si.cb = ctypes.sizeof(STARTUPINFOW)
@@ -1603,6 +1651,51 @@ class RobloxManager:
         log(f"[-] Could not start Roblox: {RobloxManager._launch_error_reason(err)} (err {err})", (255, 100, 100))
         return False, 0, 0, 0
 
+    def launch_hidden_for_dump(self, target_build=None):
+        """Launch RobloxPlayerBeta.exe hidden (SW_HIDE) for clean background offset dumping.
+
+        Returns (ok, pid, build_guid).
+        """
+        exe_path = None
+        if target_build:
+            exe_path = RobloxManager.resolve_version_exe(target_build)
+        version_dir = os.path.dirname(exe_path) if exe_path else RobloxManager.get_roblox_version_dir()
+        if not version_dir:
+            return False, 0, None
+        exe_path = os.path.join(version_dir, "RobloxPlayerBeta.exe")
+        if not os.path.exists(exe_path):
+            return False, 0, None
+
+        build_guid = os.path.basename(version_dir) if os.path.basename(version_dir).startswith("version-") else None
+        try:
+            from src.core.version_changer.channel import pin_configured_channel
+            pin_configured_channel()
+        except Exception:
+            pass
+
+        si = STARTUPINFOW()
+        si.cb = ctypes.sizeof(STARTUPINFOW)
+        si.dwFlags = 0x00000001  # STARTF_USESHOWWINDOW
+        si.wShowWindow = 0       # SW_HIDE
+        pi = PROCESS_INFORMATION()
+
+        cmdline = f'"{exe_path}" -app'
+        success = _k32.CreateProcessW(
+            exe_path, cmdline, None, None, False,
+            0, None, version_dir,
+            ctypes.byref(si), ctypes.byref(pi)
+        )
+        if not success:
+            err = ctypes.get_last_error()
+            log(f"[-] Hidden dump launch failed: {RobloxManager._launch_error_reason(err)} (err {err})", (255, 120, 120))
+            return False, 0, build_guid
+
+        pid = int(pi.dwProcessId)
+        _k32.CloseHandle(pi.hThread)
+        _k32.CloseHandle(pi.hProcess)
+        log(f"[*] Self-Dumper launched background Roblox session (PID {pid}) for clean read", (120, 210, 255))
+        return True, pid, build_guid
+
     def launch_specific_version(self, guid, args=None):
         """Launch a specific installed build's RobloxPlayerBeta.exe directly,
         bypassing the auto-updater. `args` is an optional launch/command line
@@ -1612,10 +1705,10 @@ class RobloxManager:
             log(f"[-] Build not installed: {guid}", (255, 100, 100))
             return False, 0
         from src.core.version_changer.channel import (
-            pin_production_channel,
+            pin_configured_channel,
             rewrite_launch_args_channel,
         )
-        pin_production_channel()
+        pin_configured_channel()
         args = rewrite_launch_args_channel(args)
         work_dir = os.path.dirname(exe_path)
         cmdline = None

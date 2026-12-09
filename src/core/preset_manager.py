@@ -87,6 +87,14 @@ def _r2_smear(presets):
     return out
 
 
+def _with_required_keys(preset):
+    """Presets written by other tools (e.g. the ui_lab viewer) can lack id/color/added_at;
+    a single missing id makes every id lookup raise KeyError, so no preset can be applied."""
+    c = preset.get("color_hex")
+    color = "#%06x" % c if isinstance(c, int) else "#00d4aa"
+    return {"id": str(uuid.uuid4()), "color": color, "added_at": time.time(), **preset}
+
+
 class PresetManager:
     def __init__(self):
         self.presets = []
@@ -102,16 +110,36 @@ class PresetManager:
                 return
             with open(presets_path, 'r', encoding='utf-8') as f:
                 self.presets = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
+        except FileNotFoundError:
             self.presets = []
+            return
+        except ValueError as e:
+            # Move the unreadable file aside: the next save would otherwise overwrite every preset.
+            keep = presets_path.with_name(f"{presets_path.name}.corrupt-{int(time.time())}")
+            try:
+                presets_path.replace(keep)
+                log(f"[-] presets.json unreadable ({type(e).__name__}); kept it as {keep.name}", (255, 85, 85))
+            except OSError as move_err:
+                log(f"[-] presets.json unreadable and could not be moved aside: {move_err}", (255, 85, 85))
+            self.presets = []
+            return
+        if isinstance(self.presets, list):
+            healed = [_with_required_keys(p) if isinstance(p, dict) else p for p in self.presets]
+            if healed != self.presets:
+                log("[*] Repaired preset(s) missing id/color/added_at")
+                self.presets = healed
+                self.save_presets()
 
     def save_presets(self):
         """Save presets to the presets.json file."""
         try:
             presets_path = Config.PRESETS_FILE
             to_write = _r2_smear(self.presets)
-            with open(presets_path, 'w', encoding='utf-8') as f:
+            # Write-then-rename: a crash mid-write can't leave a half-written presets.json.
+            tmp = presets_path.with_name(presets_path.name + '.tmp')
+            with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(to_write, f, indent=4)
+            tmp.replace(presets_path)
         except Exception as e:
             log(f"Error saving presets: {e}")
 

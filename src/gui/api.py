@@ -18,6 +18,8 @@ from src.core.preset_manager import PresetManager
 KEEP_JSON_WHEN_AUTO_APPLY = True
 MONITOR_POLL_FAST = 0.25
 MONITOR_POLL_SLOW = 2.0
+# Dumper stream lines kept between polls; more than one poll ever gathers.
+SCAN_STREAM_KEEP = 40
 
 # ─── HMAC key shard B (paired with config._HMAC_SHARD_A) ───
 from src.utils import config as _cfg_module
@@ -212,6 +214,28 @@ def _export_preset_format(preset_dict, fmt):
     raise ValueError(f"unhandled format: {fmt}")  # defensive — unreachable
 
 
+def _is_whole_preset(item):
+    return isinstance(item, dict) and isinstance(item.get('flags'), list)
+
+
+def _split_preset_bundle(raw_string):
+    """A presets.json-style JSON list of whole presets -> [(name, flags), ...], else None.
+    Without this, importing such a file made ONE preset whose 'flags' were whole presets."""
+    try:
+        parsed = json.loads(raw_string)
+    except Exception:
+        return None
+    if not (isinstance(parsed, list) and parsed and all(_is_whole_preset(p) for p in parsed)):
+        return None
+    entries = []
+    for p in parsed:
+        try:
+            entries.append(_parse_preset_payload(json.dumps(p)))
+        except ValueError as e:
+            log(f"[-] Skipped preset {p.get('name')!r} in presets file: {e}", (255, 200, 100))
+    return entries
+
+
 def _parse_preset_payload(raw_string, source_name=None, allow_plain_text=True):
     """Parse a preset payload from any of the supported formats.
 
@@ -278,6 +302,8 @@ def _parse_preset_payload(raw_string, source_name=None, allow_plain_text=True):
 
     # We have a parsed JSON-like value. Normalize to (name, flags).
     if isinstance(parsed, list):
+        if any(_is_whole_preset(f) for f in parsed):
+            raise ValueError("this is a presets file (whole presets), not a flag list")
         flags = []
         for f in parsed:
             if isinstance(f, dict) and 'name' in f:
@@ -293,6 +319,8 @@ def _parse_preset_payload(raw_string, source_name=None, allow_plain_text=True):
 
     if isinstance(parsed, dict):
         if 'flags' in parsed and isinstance(parsed['flags'], list):
+            if any(_is_whole_preset(f) for f in parsed['flags']):
+                raise ValueError("preset 'flags' holds whole presets, not flags")
             name = parsed.get('name') or default_name
             flags = []
             for f in parsed['flags']:
@@ -374,6 +402,16 @@ class Api:
         # (e.g. clearing statuses when Roblox closes) so get_status tells the
         # frontend to re-render — otherwise stale LIVE dots stay green.
         self._needs_ui_refresh = False
+        # True between a clean (flagless) launch and the default-value read
+        # that follows it; while set, flag enforcement stays paused.
+        self._clean_read_pending = False
+        self._self_heal_lock = threading.Lock()
+        self._self_heal_attempted = set()
+        self._startup_sync_lock = threading.Lock()
+        self._deferred_update_pending = False
+        self._reset_scan_state()
+        self._reset_auto_dump_state()
+        self._reset_startup_state()
 
         # Boot marker: fires synchronously, before any thread spawns, so a
         # completely quiet startup still leaves at least one line in the
@@ -461,6 +499,7 @@ class Api:
         threading.Thread(target=self._auto_unlock_fps, daemon=True).start()
         threading.Thread(target=self._monitor_loop, daemon=True).start()
         threading.Thread(target=self._update_loop, daemon=True).start()
+        threading.Thread(target=self._startup_sync_worker, daemon=True).start()
         threading.Thread(target=self._auto_version_loop, daemon=True).start()
 
     def _update_loop(self):
@@ -499,32 +538,40 @@ class Api:
         except Exception as e:
             log(f"[!] Offset loading failed: {e}", (255, 100, 100))
 
+    def _local_dump_is_serving(self, installed):
+        """True when a valid local offset dump already matches `installed`."""
+        if not self.settings.get('offset_discovery_enabled', True):
+            return False
+        if not installed or installed == 'unknown':
+            return False
+        try:
+            from src.core import offset_loader
+            if offset_loader.last_source_build() == installed and bool(
+                offset_loader.session_flags()
+            ):
+                return True
+            cached = offset_loader.cached_status()
+            return bool(
+                cached.get('exists')
+                and cached.get('build_version') == installed
+                and cached.get('flag_count', 0) > 0
+            )
+        except Exception:
+            return False
+
     def _auto_version_once(self):
         """One pass of silent, automatic version management (no UI/prompts):
-        keep offsets fresh so the common mismatch (Roblox newer than imtheo's
-        offsets) self-heals once the dumper catches up, and register FFM as the
-        roblox-player handler when the seize policy allows."""
+        keep the local Roblox install aligned with official production when idle
+        and keep the roblox-player protocol handler healthy."""
         from src.core.roblox_manager import RobloxManager
-        from src.core import offset_loader
         from src.core.version_changer import bootstrapper, deployment, fastpath
 
         installed = RobloxManager.get_roblox_version_string()
         no_install = (not installed or installed == 'unknown')
-        # Offsets-first self-heal: refresh offsets so live injection recovers
-        # automatically once imtheo catches up to the installed build. (Never a
-        # download here — the rare "Roblox behind offsets" case stays the manual
-        # Fix Roblox button.) Skip when there is no install to compare against.
-        if not no_install:
-            try:
-                offsets_target = offset_loader.fetch_latest_build()
-                if offsets_target and installed != offsets_target:
-                    offset_loader.reset_cache()
-                    if self.flag_manager:
-                        self.flag_manager.load_offsets(force_cdn=True)
-            except Exception:
-                pass
-        # Auto-download the latest Roblox build when the installed one is
-        # behind. Silent, background. Guardrails:
+
+        # Auto-download the latest Roblox build when the installed one is behind.
+        # Note: Self-Dumper derives offsets directly from the installed client on
+        # launch, so zero third-party offset APIs are ever queried here.
         #   - Skip when Roblox is running (never yank the process out from
         #     under the user).
         #   - Skip when a fix worker is already in flight (start_roblox_download's
@@ -533,7 +580,7 @@ class Api:
         # The apply-flow's version-mismatch guard handles the follow-up window
         # where offsets haven't caught up to the freshly-installed build.
         try:
-            if self._fix_state != "running":
+            if self._fix_state != "running" and not self._startup_is_busy():
                 _rbx_running = False
                 try:
                     _rbx_running = bool(
@@ -543,7 +590,7 @@ class Api:
                 except Exception:
                     pass
                 if not _rbx_running:
-                    _latest = deployment.get_latest_production_guid()
+                    _latest = deployment.get_latest_channel_guid()
                     if _latest and (no_install or installed != _latest):
                         log(
                             f"[*] Auto-updating Roblox to latest ({_latest[:16]}…)",
@@ -553,8 +600,7 @@ class Api:
                         # state itself and spawns its own daemon thread.
                         self.start_roblox_download()
                     elif _latest:
-                        # Already on production, but leftover version folders
-                        # can still be launched. Clear them while Roblox is closed.
+                        # Already on latest, clear leftover version folders while Roblox is closed.
                         try:
                             if not RobloxManager.is_roblox_running():
                                 from src.core.version_changer import fixer as _fixer
@@ -568,9 +614,9 @@ class Api:
             )
         # B1-fast: keep the join fast-path cache warm so the (separate) protocol
         # handler can skip its pre-launch network checks when we're already on the
-        # latest production build. Best-effort; never blocks anything.
+        # latest build. Best-effort; never blocks anything.
         try:
-            latest = deployment.get_latest_production_guid()
+            latest = deployment.get_latest_channel_guid()
             if latest and not no_install:
                 fastpath.write_known_good(installed, latest)
         except Exception:
@@ -625,104 +671,442 @@ class Api:
         """Background: periodically self-heal version mismatches and keep FFM
         registered as the handler. Fully silent — no prompts, no UI."""
         import time as _t
-        _t.sleep(10)  # let the initial offset load finish first
         while True:
+            _t.sleep(300)  # initial run happens immediately in _startup_sync_worker
             try:
                 self._auto_version_once()
             except Exception as e:
                 log(f"[!] Auto version manage error: {e}", (255, 180, 100))
-            _t.sleep(300)  # re-check every 5 minutes
+
+    # ─── Startup Auto-Update + Self-Dumper Pipeline ───
+
+    def _reset_startup_state(self):
+        self._startup_state = {
+            'state': 'checking',    # checking | updating_roblox | dumping | waiting_roblox_close | ready | error
+            'phase': 'init',
+            'channel': 'production',
+            'headline': 'Checking Roblox & FastFlag cache…',
+            'detail': '',
+            'next_step': '',
+            'progress': 5,
+            'roblox_installed': None,
+            'roblox_latest': None,
+            'offsets_build': None,
+            'flag_count': 0,
+            'can_close_and_update': False,
+        }
+
+    def _startup_is_busy(self):
+        st = getattr(self, '_startup_state', {}) or {}
+        return st.get('state') in ('checking', 'updating_roblox', 'dumping')
+
+    def get_startup_status(self):
+        if not hasattr(self, '_startup_state'):
+            self._reset_startup_state()
+        return dict(self._startup_state)
+
+    def trigger_startup_sync(self):
+        """Kick off the automatic channel-check -> Roblox update -> Self-Dump pipeline."""
+        if not hasattr(self, '_startup_state'):
+            self._reset_startup_state()
+        if self._startup_state.get('state') in ('updating_roblox', 'dumping'):
+            return {'state': 'already_running', 'message': 'Startup sync already in progress.'}
+        threading.Thread(target=self._startup_sync_worker, daemon=True).start()
+        return {'state': 'started', 'message': 'Checking Roblox & FastFlags…'}
+
+    def _active_channel(self):
+        from src.core.version_changer import channel as ch_mod
+        settings = getattr(self, 'settings', None) or {}
+        if 'roblox_channel' in settings and settings['roblox_channel']:
+            return ch_mod.normalize_channel(settings['roblox_channel'])
+        return ch_mod.get_configured_channel()
+
+    def _perform_roblox_upgrade_sync(self, target_build, on_progress=None, should_cancel=None):
+        """Download + install `target_build` synchronously and refresh known names."""
+        from src.core.roblox_manager import RobloxManager
+        from src.core.version_changer import fixer
+        from src.core import offset_loader
+
+        versions_root = RobloxManager.resolve_download_versions_root()
+        if not versions_root:
+            return {'ok': False, 'state': 'error', 'message': 'No Roblox install directory found.'}
+        try:
+            cache_dirs = RobloxManager.get_all_roblox_version_dirs() or []
+        except Exception:
+            cache_dirs = []
+
+        def _prog(done, total, name):
+            if callable(on_progress):
+                on_progress(done, total, name)
+
+        res = fixer.run_upgrade(
+            target_build, versions_root, cache_dirs,
+            progress=_prog, should_cancel=should_cancel,
+        )
+        if res.get('ok'):
+            try:
+                if not RobloxManager.is_roblox_running():
+                    fixer.prune_stock_non_production(target_build)
+            except Exception:
+                pass
+            try:
+                fm = getattr(self, 'flag_manager', None)
+                if fm:
+                    offset_loader.reset_cache()
+                    fm.load_offsets()
+            except Exception:
+                pass
+        return res
+
+    def _startup_sync_once(self):
+        """Zero-click startup check:
+        1. Resolve configured channel & pin registry.
+        2. If Roblox missing or outdated on channel:
+           - Roblox running -> live-dump current build if needed, wait for close (offer Close & Update).
+           - Roblox closed -> auto-update/install immediately (informing UI it's updating Roblox before flags).
+        3. Verify local dump matches installed Roblox; if missing/stale, auto-dump immediately.
+        """
+        from src.core.roblox_manager import RobloxManager
+        from src.core.version_changer import channel as ch_mod, deployment
+        from src.core import offset_loader
+
+        if not hasattr(self, '_startup_state'):
+            self._reset_startup_state()
+
+        ch = self._active_channel()
+        try:
+            ch_mod.pin_configured_channel(ch)
+        except Exception:
+            pass
+
+        self._deferred_update_pending = False
+        self._startup_state.update(
+            state='checking', phase='channel_check', channel=ch,
+            progress=8, can_close_and_update=False,
+            headline=f'Checking Roblox ({ch}) & FastFlag offsets…',
+            detail='Checking local install and latest build…',
+            next_step='',
+        )
+
+        installed = RobloxManager.get_roblox_version_string()
+        if not installed or installed == 'unknown':
+            installed = None
+
+        latest = deployment.get_latest_channel_guid(ch)
+        running_pid = None
+        try:
+            if self.roblox_manager:
+                running_pid = self.roblox_manager.find_roblox_process()
+        except Exception:
+            running_pid = None
+
+        self._startup_state.update(roblox_installed=installed, roblox_latest=latest)
+
+        # Step 1: Install or update Roblox if missing or behind the active channel.
+        if (not installed) or (latest and installed != latest):
+            if running_pid:
+                # Never interrupt an active Roblox game — ensure live offsets work now and wait cleanly.
+                if installed and not self._local_dump_is_serving(installed):
+                    self._startup_state.update(
+                        state='dumping', phase='extracting_flags', progress=50,
+                        headline=f'Scanning active Roblox build ({installed})…',
+                        detail='Keeping your open game running while dumping offsets',
+                        next_step=f'Update ({latest}) will apply once Roblox closes',
+                    )
+                    if not self.roblox_manager.is_attached:
+                        try:
+                            self.roblox_manager.attach()
+                        except Exception:
+                            pass
+                    self._maybe_self_heal_offsets(running_pid)
+                self._deferred_update_pending = True
+                self._startup_state.update(
+                    state='waiting_roblox_close', phase='waiting_close', progress=100,
+                    can_close_and_update=True,
+                    headline=f'Roblox update available ({ch}: {latest})',
+                    detail='Close Roblox to automatically update & scan flags, or click Close Roblox & Update.',
+                    next_step='Waiting for Roblox exit',
+                )
+                return dict(self._startup_state)
+
+            if not latest:
+                self._startup_state.update(
+                    state='error', phase='error', progress=0,
+                    headline='Roblox is not installed and CDN could not be reached.',
+                    detail=f'Check your connection to install Roblox ({ch}).',
+                    next_step='',
+                )
+                return dict(self._startup_state)
+
+            msg_head = (
+                f'Roblox not installed — installing Roblox ({ch}) first'
+                if not installed
+                else f'New Roblox update ({ch}) — updating Roblox first'
+            )
+            self._startup_state.update(
+                state='updating_roblox',
+                phase='installing_roblox' if not installed else 'updating_roblox',
+                progress=12,
+                headline=msg_head,
+                detail=f'Target build: {latest}',
+                next_step='Then FFM will automatically extract FastFlags for this build',
+            )
+            log(f"[*] Startup: {msg_head} ({latest}) -> then extracting FastFlags", (100, 220, 255))
+
+            def _dl_prog(done, total, pkg_name):
+                pct = int((done / total) * 100) if total else 0
+                self._fix_progress = pct
+                self._fix_message = f"{done}/{total} packages"
+                self._startup_state.update(
+                    progress=min(58, 12 + int(pct * 0.46)),
+                    detail=f'Updating Roblox: {done}/{total} packages ({pkg_name})',
+                    next_step='Next: Extract FastFlags once Roblox finishes updating',
+                )
+
+            self._fix_state = 'running'
+            self._fix_progress = 0
+            self._fix_cancel = False
+            up_res = self._perform_roblox_upgrade_sync(
+                latest, on_progress=_dl_prog, should_cancel=lambda: self._fix_cancel
+            )
+            if up_res.get('ok'):
+                self._fix_state = 'done'
+                self._fix_progress = 100
+                installed = latest
+                self._startup_state.update(roblox_installed=installed)
+            else:
+                self._fix_state = 'failed'
+                self._fix_progress = -1
+                self._startup_state.update(
+                    state='error', phase='error', progress=0,
+                    headline='Roblox update failed',
+                    detail=up_res.get('message') or 'Could not install Roblox update.',
+                    next_step='',
+                )
+                return dict(self._startup_state)
+
+        # Step 2: Verify local FastFlag dump for `installed`; dump immediately if missing/stale.
+        cached = offset_loader.cached_status()
+        offsets_build = offset_loader.last_source_build() or (
+            cached.get('build_version') if cached.get('exists') else None
+        )
+        flag_count = len(offset_loader.session_flags()) or int(cached.get('flag_count') or 0)
+
+        if offsets_build == installed and flag_count > 0:
+            fm = getattr(self, 'flag_manager', None)
+            if fm and not getattr(fm, 'preset_flags_list', None):
+                try:
+                    fm.load_offsets()
+                except Exception:
+                    pass
+            self._startup_state.update(
+                state='ready', phase='ready', progress=100,
+                offsets_build=installed, flag_count=flag_count,
+                can_close_and_update=False,
+                headline=f'Ready — {ch} ({installed})',
+                detail=f'{flag_count:,} FastFlags extracted & ready for live injection',
+                next_step='',
+            )
+            return dict(self._startup_state)
+
+        # Dump needed! Refresh running check in case Roblox opened during install.
+        try:
+            if self.roblox_manager:
+                running_pid = self.roblox_manager.find_roblox_process()
+        except Exception:
+            running_pid = None
+
+        dump_mode = 'live_current' if running_pid else 'clean_hidden'
+        with_values = bool(self.settings.get('offset_dump_values', True))
+        self._reset_auto_dump_state()
+        self._auto_dump_state.update(
+            state='running', stage='checking', progress=5,
+            mode=dump_mode, build_version=installed,
+            message='Preparing Self-Dumper…',
+        )
+        self._startup_state.update(
+            state='dumping', phase='extracting_flags', progress=62,
+            offsets_build=offsets_build,
+            headline=f'Extracting FastFlags from Roblox ({installed})…',
+            detail=('Scanning active Roblox process…' if running_pid
+                    else 'Launching background clean Roblox session to dump FastFlags…'),
+            next_step='No external offset APIs — reading directly from Roblox',
+        )
+        log(f"[*] Startup: dumping FastFlags for {installed} ({dump_mode})...", (100, 220, 255))
+        self._run_auto_dump_core(dump_mode, with_values, installed, startup_mirror=True)
+
+        dump_res = dict(self._auto_dump_state)
+        if dump_res.get('state') == 'done':
+            fc = int(dump_res.get('flag_count') or 0)
+            self._startup_state.update(
+                state='ready', phase='ready', progress=100,
+                offsets_build=installed, flag_count=fc,
+                can_close_and_update=False,
+                headline=f'Ready — {ch} ({installed})',
+                detail=f'{fc:,} FastFlags extracted & cached',
+                next_step='',
+            )
+        else:
+            self._startup_state.update(
+                state='error', phase='error', progress=0,
+                headline='Self-Dumper could not finish scanning',
+                detail=dump_res.get('message') or 'Retry Auto-Dump from Editor or Advanced.',
+                next_step='',
+            )
+        return dict(self._startup_state)
+
+    def _startup_sync_worker(self):
+        if not hasattr(self, '_startup_sync_lock'):
+            self._startup_sync_lock = threading.Lock()
+        with self._startup_sync_lock:
+            try:
+                self._startup_sync_once()
+            except Exception as e:
+                log(f"[!] Startup sync error: {type(e).__name__}: {e}", (255, 140, 100))
+                if hasattr(self, '_startup_state'):
+                    self._startup_state.update(
+                        state='error', phase='error', progress=0,
+                        headline='Startup sync error',
+                        detail=f'{type(e).__name__}: {e}',
+                        next_step='',
+                    )
+                if hasattr(self, '_startup_state'):
+                    self._startup_state.update(
+                        state='error', phase='error', progress=0,
+                        headline='Startup check failed',
+                        detail=f'{type(e).__name__}: {e}',
+                    )
+
+    def get_roblox_channel(self):
+        from src.core.version_changer import channel as ch_mod
+        return {
+            'channel': self._active_channel(),
+            'registry_channel': ch_mod.read_player_channel(),
+            'presets': list(ch_mod.CHANNEL_PRESETS),
+        }
+
+    def set_roblox_channel(self, channel_name):
+        from src.core.version_changer import channel as ch_mod, deployment
+        norm = ch_mod.normalize_channel(channel_name)
+        self.settings['roblox_channel'] = norm
+        Config.save_settings(self.settings)
+        ch_mod.pin_configured_channel(norm)
+        deployment._cache_reset()
+        log(f"[+] Roblox channel set to: {norm}", (100, 220, 255))
+        self.trigger_startup_sync()
+        return {'success': True, 'channel': norm}
+
+    def close_roblox_and_update(self):
+        """Close running Roblox when user confirms updating to the new channel build."""
+        try:
+            if self.roblox_manager:
+                self.roblox_manager.kill_roblox()
+            else:
+                from src.core.roblox_manager import RobloxManager
+                RobloxManager.terminate_pids(RobloxManager.find_all_roblox_pids())
+            self.processed_pids.clear()
+        except Exception:
+            pass
+        self._deferred_update_pending = False
+        import time as _t
+        _t.sleep(0.6)
+        return self.trigger_startup_sync()
 
     def get_loading_status(self):
-        """Return loading state for the frontend."""
+        """Return loading state and local Self-Dumper parity for the frontend."""
         if not self.flag_manager:
             return {'ready': False, 'error': self._init_error or 'FlagManager not available'}
         offset_source = None
         baseline_stale = False
         offsets_version = None
+        cached = {}
+        dump_flag_count = 0
         try:
             from src.core import offset_loader
             offset_source = offset_loader.last_source_id()
             baseline_stale = offset_loader.is_baseline_stale()
             offsets_version = offset_loader.last_source_build()
+            cached = offset_loader.cached_status()
+            dump_flag_count = (
+                len(offset_loader.session_flags())
+                or int(cached.get('flag_count') or 0)
+            )
+            if not offsets_version and cached.get('build_version'):
+                offsets_version = cached.get('build_version')
+                if not offset_source:
+                    offset_source = offset_loader.SRC_DISK_CACHE
         except Exception:
             pass
-        # Installed Roblox build string (version-xxxx) for the top-bar
-        # version indicator. None when no Roblox install is detected.
+
         roblox_version = None
+        roblox_running = False
         try:
             from src.core.roblox_manager import RobloxManager
             rv = RobloxManager.get_roblox_version_string()
             if rv and rv != 'unknown':
                 roblox_version = rv
+            roblox_running = bool(
+                self.roblox_manager and self.roblox_manager.find_roblox_process()
+            )
         except Exception:
             pass
-        # Honest version verdict: a real mismatch is the installed build
-        # differing from the build the loaded offsets target — NOT just the
-        # narrow bundled-baseline-stale case. Drives the version indicator.
+
         version_mismatch = False
         try:
             from src.core.version_changer import fixer
             version_mismatch = fixer.is_version_mismatch(roblox_version, offsets_version)
         except Exception:
             version_mismatch = baseline_stale
-        # Do we honestly know what build the offsets target? Startup used to
-        # leave this None (only apply/attach populated it) and the frontend
-        # then declared "matches" from nothing. Now the loader seeds it from
-        # the same body it parsed for the preset list, so this is a genuine
-        # "we have an answer" signal — not just "flag list finished loading".
-        offsets_ready = bool(offsets_version)
 
-        # Roblox CDN's LATEST production build — the truth for "what should
-        # the user be on". None when the CDN was unreachable this tick;
-        # the frontend treats None as "unknown", not as "everything's fine".
+        offsets_ready = bool(offsets_version)
+        offsets_match = bool(
+            roblox_version and offsets_version and roblox_version == offsets_version
+        )
+        needs_dump = bool(roblox_version and not offsets_match)
+
+        # Roblox CDN's latest build on the configured channel.
+        active_ch = self._active_channel()
         latest_production = None
         try:
             from src.core.version_changer import deployment
-            _lp = deployment.get_latest_production_guid()
+            _lp = deployment.get_latest_channel_guid(active_ch)
             if _lp:
                 latest_production = _lp
         except Exception:
             pass
 
-        # Two orthogonal informational signals for the six-row version card:
-        #   roblox_is_latest — installed matches Roblox's latest production
-        #   offsets_current  — the loaded offset dump targets that same
-        #                      latest build (feed has caught up to Roblox)
-        # Either False alone is a soft-warn (JSON still applies; live memory
-        # gated by apply_flags_hybrid).
         roblox_is_latest = bool(
             roblox_version and latest_production
             and roblox_version == latest_production
         )
-        offsets_current = bool(
-            offsets_version and latest_production
-            and offsets_version == latest_production
-        )
+        offsets_current = offsets_match
 
-        # Source health: True when the winning offset source is imtheo's
-        # primary (dev or stable) OR our GitHub-hosted imtheo mirror.
-        # Any other value means FFM had to fall through to a non-imtheo tier,
-        # which is informational for the source row.
         source_healthy = bool(
-            offset_source and (
-                offset_source.startswith("imtheo_")
-                or offset_source.startswith("mirror_imtheo_")
+            offsets_match and offset_source in (
+                'live_discovery', 'disk_cache', 'older_dump'
             )
         )
 
-        version_card = "offsets_pending"
+        if not roblox_version:
+            version_card = "no_roblox"
+        elif needs_dump:
+            version_card = "needs_dump"
+        elif latest_production and roblox_version != latest_production:
+            version_card = "aligned_update_available"
+        else:
+            version_card = "aligned"
+
+        auto_dump = {}
         try:
-            from src.core.version_changer import fixer as _fixer_card
-            version_card = _fixer_card.classify_version_card(
-                roblox_version, offsets_version, latest_production)
+            auto_dump = dict(getattr(self, '_auto_dump_state', {}) or {})
         except Exception:
-            if not roblox_version:
-                version_card = "no_roblox"
-            elif version_mismatch:
-                version_card = "needs_roblox_update"
-            else:
-                version_card = "aligned"
+            pass
+
+        startup = {}
+        try:
+            startup = dict(getattr(self, '_startup_state', {}) or {})
+        except Exception:
+            pass
 
         return {
             'ready': self.flag_manager.offsets_loaded,
@@ -736,67 +1120,34 @@ class Api:
             'baseline_stale': baseline_stale,
             'version_mismatch': version_mismatch,
             'roblox_version': roblox_version,
+            'roblox_channel': active_ch,
             'offsets_version': offsets_version,
             'offsets_ready': offsets_ready,
+            'offsets_match': offsets_match,
+            'needs_dump': needs_dump,
+            'dump_flag_count': dump_flag_count,
+            'roblox_running': roblox_running,
             'latest_production': latest_production,
             'roblox_is_latest': roblox_is_latest,
             'offsets_current': offsets_current,
             'source_healthy': source_healthy,
             'version_card': version_card,
+            'auto_dump': auto_dump,
+            'startup': startup,
         }
 
     def start_roblox_fix(self):
-        """Phase 1 offsets-first 'Fix Roblox'. Force a fresh network offsets
-        probe and report whether it resolves the version mismatch. Downloading a
-        matching Roblox build arrives in a later phase.
-
-        Returns: {'state': <str>, 'message': <str>, 'installed': <str|None>,
-                  'upstream': <str|None>}
-        """
+        """Self-Dumper fix entry point: resolves missing/stale offsets by dumping locally."""
         from src.core.roblox_manager import RobloxManager
-        from src.core import offset_loader
-        from src.core.version_changer import fixer
-
-        # Gate: require Roblox closed so a follow-up relaunch picks up fresh offsets.
-        try:
-            if self.roblox_manager and self.roblox_manager.find_roblox_process():
-                return {'state': 'roblox_running', 'installed': None, 'upstream': None,
-                        'message': 'Please close Roblox, then try Fix Roblox again.'}
-        except Exception:
-            pass
 
         installed = RobloxManager.get_roblox_version_string()
-        upstream = offset_loader.fetch_latest_build()
-        state = fixer.decide_fix_action(installed, upstream)
-
-        if state == 'resolved':
-            # Upstream caught up. Drop the cache so the next attach reloads the
-            # now-matching offsets.
-            try:
-                offset_loader.reset_cache()
-                if self.flag_manager:
-                    self.flag_manager.load_offsets(force_cdn=True)
-                message = ('Offsets updated to match your Roblox build. '
-                           'Launch Roblox to apply flags.')
-            except Exception as e:
-                # Don't claim success if the reload actually failed.
-                log(f"[!] Fix Roblox: offset reload failed after refresh: {e}",
-                    (255, 120, 120))
-                state = 'refresh_failed'
-                message = ('Found matching offsets but could not reload them. '
-                           'Please try again.')
-        elif state == 'needs_download':
-            message = ('Your Roblox build needs a matching download. '
-                       'This arrives in an upcoming update.')
-        elif state == 'refresh_failed':
-            message = 'Could not reach the offset servers. Check your connection.'
-        else:  # no_roblox
-            message = 'No Roblox installation was detected.'
-
-        log(f"[*] Fix Roblox: state={state}, installed={installed}, upstream={upstream}",
-            (150, 200, 255))
-        return {'state': state, 'message': message,
-                'installed': installed, 'upstream': upstream}
+        if not installed or installed == 'unknown':
+            return {
+                'state': 'no_roblox',
+                'installed': None,
+                'message': 'No Roblox installation was detected.',
+            }
+        return self.start_auto_dump(mode='auto')
 
     def get_roblox_fix_progress(self):
         """Polled by the Fix Roblox modal."""
@@ -844,7 +1195,7 @@ class Api:
             pass
 
         installed = RobloxManager.get_roblox_version_string()
-        latest = deployment.get_latest_production_guid()
+        latest = deployment.get_latest_channel_guid()
         if not latest:
             return {"state": "error",
                     "message": "Could not reach the Roblox version servers. Try again."}
@@ -887,16 +1238,12 @@ class Api:
                     try:
                         if self.flag_manager:
                             offset_loader.reset_cache()
-                            self.flag_manager.load_offsets(force_cdn=True)
+                            self.flag_manager.load_offsets()
                     except Exception:
                         pass
                     self._fix_progress = 100
                     self._fix_state = "done"
-                    # already_present carries a different message ("That build is
-                    # already installed.") than a fresh install ("Roblox build
-                    # installed."). Preserve the fixer's message so users see the
-                    # right one; fall back to the launch nudge when nothing set.
-                    self._fix_message = result.get("message") or "Roblox updated. Launch Roblox to apply flags."
+                    self._fix_message = result.get("message") or "Roblox updated. Run Auto-Dump or launch Roblox to refresh offsets."
                 else:
                     self._fix_progress = -1
                     self._fix_state = "cancelled" if result.get("state") == "cancelled" else "failed"
@@ -934,7 +1281,7 @@ class Api:
             'sidebar_collapsed': self.settings.get('sidebar_collapsed', False),
             'sort_mode': self.settings.get('sort_mode', 'custom'),
             'auto_update': self.settings.get('auto_update', False),
-            'promo_dismissed': self.settings.get('promo_dismissed', False),
+            'promo_dismissed': self._promo_dismissed_for_this_version(),
             'extended_telemetry': self.settings.get('extended_telemetry', True),
             'scheduled_apply_delay': self.settings.get('scheduled_apply_delay', 0),
             'matrix_speed': self.settings.get('matrix_speed', 5),
@@ -948,7 +1295,21 @@ class Api:
             # Automatic Launch toggle visually reverts every time the app
             # opens, even though the setting is actually persisted.
             'auto_launch_enabled': self.settings.get('auto_launch_enabled', False),
+            # Same reason as above: these three were missing, so their toggles
+            # read `undefined` on load and visually reset on every app open.
+            'offset_dump_keep': self.settings.get('offset_dump_keep', 1),
+            'offset_dump_values': self.settings.get('offset_dump_values', True),
+            'offset_discovery_enabled': self.settings.get('offset_discovery_enabled', True),
+            'auto_self_heal_offsets': self.settings.get('auto_self_heal_offsets', True),
+            'roblox_channel': self._active_channel(),
         }
+
+    def _promo_dismissed_for_this_version(self) -> bool:
+        """A dismissal only counts for the version it was made on, so the
+        credits reappear once after every update."""
+        if not self.settings.get('promo_dismissed', False):
+            return False
+        return self.settings.get('promo_dismissed_version') == get_current_version()
 
     # Generic setting writer for small, validated UI preferences (theme anim
     # speeds, petal toggle). Allowlisted so the frontend can't write arbitrary
@@ -999,19 +1360,1000 @@ class Api:
         except Exception:
             pass
 
-    def set_pointer_history_enabled(self, value):
-        self.settings['pointer_history_enabled'] = bool(value)
+    def set_offset_discovery_enabled(self, value):
+        self.settings['offset_discovery_enabled'] = bool(value)
         Config.save_settings(self.settings)
-        log(f"[+] Pointer history: {'ON' if value else 'OFF'}")
+        log(f"[+] Self-Dumper memory discovery: {'ON' if value else 'OFF'}")
 
-    def set_pointer_history_count(self, value):
+    def set_auto_self_heal_offsets(self, value):
+        self.settings['auto_self_heal_offsets'] = bool(value)
+        Config.save_settings(self.settings)
+        log(f"[+] Automatic Self-Dumper on launch: {'ON' if value else 'OFF'}")
+
+    # ─── Dumper tab & Self-Dumper orchestration ───
+
+    def _reset_auto_dump_state(self):
+        self._auto_dump_cancel = False
+        self._auto_dump_state = {
+            'state': 'idle',      # idle | running | done | failed | cancelled | needs_choice
+            'stage': '',          # checking | launching | waiting_process | waiting_base | waiting_flags | reading_values | cleaning_up | saving | done | failed | cancelled
+            'message': '',
+            'progress': 0,
+            'flag_count': 0,
+            'values_read': 0,
+            'pointer': 0,
+            'to_flag': 0,
+            'to_value': 0,
+            'mode': '',
+            'build_version': None,
+            'recent': [],
+            'seq': 0,
+        }
+
+    def get_auto_dump_progress(self):
+        """Poll target for the one-click / automatic Self-Dumper animation."""
+        if not hasattr(self, '_auto_dump_state'):
+            self._reset_auto_dump_state()
+        return dict(self._auto_dump_state)
+
+    def cancel_auto_dump(self):
+        """Request cancellation of an in-flight Self-Dumper run."""
+        self._auto_dump_cancel = True
+        return True
+
+    def check_auto_dump_preconditions(self):
+        """Inspect local Roblox install, running process, and cleanliness before dumping."""
+        from src.core import offset_loader
+        from src.core.roblox_manager import RobloxManager
+
+        installed = RobloxManager.get_roblox_version_string()
+        if not installed or installed == 'unknown':
+            installed = None
+
+        roblox_running = False
         try:
-            val = max(1, min(int(value), 10))
-            self.settings['pointer_history_count'] = val
-            Config.save_settings(self.settings)
-            log(f"[+] Pointer history slots: {val}")
+            roblox_running = bool(
+                self.roblox_manager and self.roblox_manager.find_roblox_process()
+            )
         except Exception:
             pass
+
+        has_applied_json = False
+        try:
+            has_applied_json = bool(RobloxManager.clientapp_json_has_flags())
+        except Exception:
+            pass
+        has_applied_live = bool(self.flag_manager and getattr(self.flag_manager, 'flags_applied', False))
+        is_dirty = bool(roblox_running and (has_applied_json or has_applied_live))
+
+        offsets_build = offset_loader.last_source_build()
+        if not offsets_build:
+            cached = offset_loader.cached_status()
+            if cached.get('exists'):
+                offsets_build = cached.get('build_version')
+
+        return {
+            'ready': bool(installed),
+            'installed': installed,
+            'roblox_running': roblox_running,
+            'is_dirty': is_dirty,
+            'offsets_build': offsets_build,
+            'needs_dump': bool(installed and installed != offsets_build),
+        }
+
+    def _backup_clientapp_files(self):
+        from src.core.roblox_manager import RobloxManager
+        paths = []
+        for vdir in RobloxManager.get_writable_version_dirs():
+            paths.append(os.path.join(vdir, "ClientSettings", "ClientAppSettings.json"))
+        gpath = RobloxManager.global_clientapp_path()
+        if gpath and os.path.isfile(gpath):
+            paths.append(gpath)
+        backup = {}
+        for p in paths:
+            if os.path.isfile(p):
+                try:
+                    with open(p, "rb") as f:
+                        backup[p] = f.read()
+                except Exception:
+                    pass
+            else:
+                backup[p] = None
+        return backup
+
+    def _restore_clientapp_files(self, backup):
+        for p, raw in (backup or {}).items():
+            try:
+                if raw is None:
+                    if os.path.isfile(p):
+                        os.remove(p)
+                else:
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    with open(p, "wb") as f:
+                        f.write(raw)
+            except Exception:
+                pass
+
+    def _run_discovery_with_settle(
+        self,
+        rm,
+        base,
+        build,
+        *,
+        full_target=8000,
+        min_flags=1500,
+        settle_s=2.5,
+        max_wait_s=22.0,
+        with_values=True,
+        is_clean=False,
+        mode='auto',
+        progress=None,
+        should_cancel=None,
+    ):
+        """Scan Roblox memory with stability-settle retries (ported/improved from FFM Mac)."""
+        from src.core import offset_discovery, offset_loader
+        from src.core.roblox_manager import _mem_lock
+
+        deadline = time.time() + max_wait_s
+        best_flags = {}
+        best_structs = {}
+        last_growth = time.time()
+
+        def _emit(**kw):
+            if callable(progress):
+                progress(kw)
+
+        class _CancelFlag:
+            def is_set(self):
+                return bool(callable(should_cancel) and should_cancel())
+
+        cancel_obj = _CancelFlag() if should_cancel is not None else None
+
+        attempt = 0
+
+        def _inner_progress(info):
+            if not callable(progress):
+                return
+            out = dict(info)
+            st = out.get('stage') or ''
+            cnt = out.get('exported') or out.get('walked') or 0
+            # Keep retries before the first non-empty table calm rather than jumping to walk/72%
+            if attempt > 0 and not best_flags and not cnt and st in ('regions', 'map', 'walk'):
+                out['stage'] = 'waiting_flags'
+                out['message'] = f'Waiting for flag table to populate ({len(best_flags)} found)…'
+            progress(out)
+
+        while True:
+            if callable(should_cancel) and should_cancel():
+                return {}, {}, 0, True
+
+            mod_size = int(getattr(rm, 'module_size', 0) or 0)
+            with _mem_lock:
+                flags, structs = offset_discovery.discover_offsets(
+                    rm, base, mod_size,
+                    cancel=cancel_obj,
+                    progress=_inner_progress if callable(progress) else None,
+                )
+            attempt += 1
+
+            if callable(should_cancel) and should_cancel():
+                return {}, {}, 0, True
+
+            count = len(flags)
+            if count > len(best_flags) and structs.get('Pointer'):
+                best_flags = flags
+                best_structs = structs
+                last_growth = time.time()
+
+            best_count = len(best_flags)
+            if best_count >= full_target and best_structs.get('Pointer'):
+                break
+            if (best_count >= min_flags and best_structs.get('Pointer')
+                    and (time.time() - last_growth) >= settle_s):
+                break
+            if time.time() >= deadline:
+                break
+
+            _emit(
+                stage='waiting_flags',
+                message=f'Waiting for flag table to populate ({best_count} found)…',
+                flag_count=best_count,
+            )
+            time.sleep(0.55)
+
+        if not offset_loader._validate_parsed(best_flags, best_structs):
+            return {}, {}, 0, False
+
+        values_read = 0
+        if with_values:
+            _emit(stage='reading_values', message=f'Reading live values ({len(best_flags)} flags)…')
+            with _mem_lock:
+                values_read = offset_discovery.read_flag_values(
+                    rm, best_flags, cancel=cancel_obj, progress=progress
+                )
+            if values_read and is_clean:
+                try:
+                    from src.core import flag_defaults
+                    flag_defaults.save_from_flags(best_flags, build)
+                except Exception as e:
+                    log(f"[discovery] could not save defaults: {type(e).__name__}", (255, 200, 100))
+
+        _emit(stage='saving', message='Saving local offset cache…',
+              flag_count=len(best_flags), values_read=values_read)
+        offset_loader.adopt_discovery(best_flags, best_structs, base, build)
+        fm = getattr(self, 'flag_manager', None)
+        if fm:
+            try:
+                fm.adopt_known_flags(best_flags)
+            except Exception:
+                pass
+        self._needs_ui_refresh = True
+        return best_flags, best_structs, values_read, False
+
+    def _maybe_self_heal_offsets(self, pid=None):
+        """Ensure loaded offsets match the attached Roblox build; self-dump if missing/stale.
+
+        Returns True when a fresh local dump (or exact-build disk cache load) updated
+        the session for the running build, False when no change or skipped.
+        """
+        if not self.roblox_manager or not getattr(self.roblox_manager, 'is_attached', False):
+            return False
+        if not self.settings.get('auto_self_heal_offsets', True):
+            return False
+        if not self.settings.get('offset_discovery_enabled', True):
+            return False
+        if self._clean_read_in_progress():
+            return False
+        if getattr(self, '_auto_dump_state', {}).get('state') == 'running':
+            return False
+
+        try:
+            from src.core.roblox_manager import RobloxManager
+            from src.core import offset_loader
+
+            get_running = getattr(self.roblox_manager, 'get_running_build_string', None)
+            running_build = (get_running() if callable(get_running) else '') or RobloxManager.get_roblox_version_string()
+            if not running_build or running_build == 'unknown':
+                return False
+
+            if offset_loader.last_source_build() == running_build and offset_loader.session_flags():
+                return False
+
+            base = self.roblox_manager.get_roblox_base()
+            if not base:
+                return False
+
+            # First check exact disk cache / history without touching RAM discovery
+            flags, structs = offset_loader.load_offsets(
+                base, running_build, reader=None, force_discovery=False
+            )
+            if flags and structs.get('Pointer') and offset_loader.last_source_build() == running_build:
+                fm = getattr(self, 'flag_manager', None)
+                if fm:
+                    fm.adopt_known_flags(flags)
+                self._needs_ui_refresh = True
+                return True
+
+            cur_pid = int(pid or getattr(self.roblox_manager, 'pid', 0) or 0)
+            key = (cur_pid, running_build)
+            if not hasattr(self, '_self_heal_lock'):
+                self._self_heal_lock = threading.Lock()
+            if not hasattr(self, '_self_heal_attempted'):
+                self._self_heal_attempted = set()
+            with self._self_heal_lock:
+                if key in self._self_heal_attempted:
+                    return False
+                self._self_heal_attempted.add(key)
+
+            log(f"[*] Self-Dumper: build '{running_build}' has no matching dump — scanning Roblox memory...", (100, 220, 255))
+            fm = getattr(self, 'flag_manager', None)
+            has_applied = bool(RobloxManager.clientapp_json_has_flags()) or bool(
+                fm and getattr(fm, 'flags_applied', False)
+            )
+            with_values = bool(self.settings.get('offset_dump_values', True))
+
+            self._auto_dump_state.update(
+                state='running', stage='waiting_flags', mode='auto_heal',
+                progress=20, build_version=running_build,
+                message=f'Self-dumping offsets for {running_build}…',
+            )
+
+            def _progress(info):
+                self._auto_dump_state.update(info)
+                stage = info.get('stage') or self._auto_dump_state.get('stage', '')
+                stage_pct = {
+                    'regions': 30, 'map': 45, 'walk': 65, 'types': 78,
+                    'waiting_flags': 25, 'reading_values': 90, 'saving': 96,
+                }.get(stage, self._auto_dump_state.get('progress', 30))
+                self._auto_dump_state['progress'] = stage_pct
+                if info.get('name'):
+                    line = info['name'] + (f" = {info['value']}" if 'value' in info else '')
+                    self._auto_dump_state['recent'] = (
+                        self._auto_dump_state['recent'] + [line]
+                    )[-SCAN_STREAM_KEEP:]
+                    self._auto_dump_state['seq'] += 1
+
+            best_flags, best_structs, values_read, cancelled = self._run_discovery_with_settle(
+                self.roblox_manager, base, running_build,
+                with_values=with_values,
+                is_clean=(not has_applied),
+                mode='auto_heal',
+                progress=_progress,
+                should_cancel=lambda: self._auto_dump_cancel,
+            )
+            if best_flags and best_structs.get('Pointer'):
+                self._auto_dump_state.update(
+                    state='done', stage='done', progress=100,
+                    pointer=best_structs.get('Pointer', 0),
+                    to_flag=best_structs.get('ToFlag', 0),
+                    to_value=best_structs.get('ToValue', 0),
+                    flag_count=len(best_flags), values_read=values_read,
+                    message=f'Self-dumped {len(best_flags)} flags for {running_build}.',
+                )
+                log(f"[+] Self-Dumper: captured {len(best_flags)} flags for '{running_build}'", (100, 255, 160))
+                return True
+
+            self._auto_dump_state.update(
+                state='cancelled' if cancelled else 'failed',
+                stage='cancelled' if cancelled else 'failed',
+                progress=0,
+                message='Self-dump could not capture enough flags yet.',
+            )
+            return False
+        except Exception as e:
+            log(f"[!] Self-Dumper auto-heal failed: {type(e).__name__}: {e}", (255, 180, 100))
+            if hasattr(self, '_auto_dump_state') and self._auto_dump_state.get('state') == 'running':
+                self._auto_dump_state.update(state='failed', stage='failed', progress=0,
+                                             message='Self-dump failed.')
+            return False
+
+    def start_auto_dump(self, mode='auto', with_values=None):
+        """One-click Auto-Dump Self-Dumper entry point.
+
+        mode:
+          - 'auto': dump live if clean running session; prompt 'needs_choice' if dirty;
+                    otherwise launch hidden Roblox cleanly, dump, close, and restore JSON.
+          - 'clean_restart': terminate current Roblox, run hidden clean dump, restore JSON.
+          - 'live_current': dump currently attached session in-place without closing it.
+          - 'clean_hidden': force hidden clean launch without prompting.
+        """
+        if not hasattr(self, '_auto_dump_state'):
+            self._reset_auto_dump_state()
+        if self._auto_dump_state.get('state') == 'running':
+            return {'state': 'running', 'success': False,
+                    'message': 'An auto-dump is already running.'}
+
+        if with_values is None:
+            with_values = bool(self.settings.get('offset_dump_values', True))
+
+        pre = self.check_auto_dump_preconditions()
+        if not pre['ready']:
+            return {'state': 'no_roblox', 'success': False,
+                    'message': 'Roblox is not installed. Download Roblox first.'}
+
+        if mode == 'auto':
+            if pre['roblox_running']:
+                if pre['is_dirty']:
+                    return {
+                        'state': 'needs_choice',
+                        'success': False,
+                        'installed': pre['installed'],
+                        'dirty_reason': 'Roblox is already running with custom FastFlags applied.',
+                        'message': 'Restart Roblox cleanly for untouched default values, or dump the live session now?',
+                    }
+                effective_mode = 'live_current'
+            else:
+                effective_mode = 'clean_hidden'
+        elif mode in ('clean_restart', 'clean_hidden', 'live_current'):
+            effective_mode = mode
+        else:
+            return {'state': 'failed', 'success': False, 'message': f'Unknown dump mode: {mode}'}
+
+        self._reset_auto_dump_state()
+        self._auto_dump_state.update(
+            state='running', stage='checking', progress=5,
+            mode=effective_mode, build_version=pre['installed'],
+            message='Preparing Self-Dumper…',
+        )
+        threading.Thread(
+            target=self._auto_dump_worker,
+            args=(effective_mode, bool(with_values), pre['installed']),
+            daemon=True,
+        ).start()
+        return {'state': 'started', 'success': True, 'mode': effective_mode,
+                'message': 'Self-Dumper started.'}
+
+    def _auto_dump_worker(self, mode, with_values, installed_build):
+        self._run_auto_dump_core(mode, with_values, installed_build, startup_mirror=False)
+
+    def _run_auto_dump_core(self, mode, with_values, installed_build, startup_mirror=False):
+        from src.core import offset_loader
+        from src.core.roblox_manager import RobloxManager
+
+        def _update(stage, pct, msg, **extra):
+            self._auto_dump_state.update(stage=stage, progress=pct, message=msg, **extra)
+            if startup_mirror and hasattr(self, '_startup_state'):
+                mapped = 60 + int(max(0, min(100, pct)) * 0.40)
+                su = {'progress': mapped}
+                if msg:
+                    su['detail'] = msg
+                if 'flag_count' in extra:
+                    su['flag_count'] = extra['flag_count']
+                self._startup_state.update(su)
+
+        def _scan_progress(info):
+            self._auto_dump_state.update(info)
+            stage = info.get('stage') or self._auto_dump_state.get('stage', '')
+            pct_map = {
+                'waiting_flags': 40,
+                'regions': 48,
+                'map': 58,
+                'walk': 72,
+                'types': 82,
+                'reading_values': 90,
+                'saving': 96,
+            }
+            if stage in pct_map:
+                self._auto_dump_state['progress'] = pct_map[stage]
+            if info.get('name'):
+                line = info['name'] + (f" = {info['value']}" if 'value' in info else '')
+                self._auto_dump_state['recent'] = (
+                    self._auto_dump_state['recent'] + [line]
+                )[-SCAN_STREAM_KEEP:]
+                self._auto_dump_state['seq'] += 1
+            if startup_mirror and hasattr(self, '_startup_state'):
+                pct = self._auto_dump_state.get('progress', 0)
+                cnt = info.get('exported') or info.get('walked') or info.get('flag_count') or 0
+                su = {'progress': 60 + int(pct * 0.40)}
+                if info.get('message'):
+                    su['detail'] = info['message']
+                elif cnt:
+                    su['detail'] = f'Scanning memory… {cnt:,} FastFlags found'
+                if cnt:
+                    su['flag_count'] = cnt
+                self._startup_state.update(su)
+
+        hidden_launch = mode in ('clean_hidden', 'clean_restart')
+        backup = None
+        temp_pids = set()
+        final_update = {'stage': 'failed', 'progress': 0, 'message': 'Auto-dump failed.', 'state': 'failed'}
+
+        try:
+            if mode == 'clean_restart':
+                _update('launching', 10, 'Closing current Roblox session…')
+                if self.roblox_manager:
+                    self.roblox_manager.kill_roblox()
+                else:
+                    RobloxManager.terminate_pids(RobloxManager.find_all_roblox_pids())
+                self.processed_pids.clear()
+                time.sleep(1.2)
+
+            if hidden_launch:
+                _update('launching', 15, 'Backing up FastFlags & launching clean Roblox (hidden)…')
+                backup = self._backup_clientapp_files()
+                self.clear_clientapp_json()
+                if self.flag_manager:
+                    self.flag_manager.pause_watchdog()
+                self._clean_read_pending = True
+
+                before_pids = set(RobloxManager.find_all_roblox_pids())
+                rm_launcher = self.roblox_manager or RobloxManager()
+                ok, launch_pid, build_guid = rm_launcher.launch_hidden_for_dump(installed_build)
+                if not ok or not launch_pid:
+                    final_update = {'stage': 'failed', 'progress': 0,
+                                    'message': 'Could not start background Roblox for dumping.',
+                                    'state': 'failed'}
+                    return
+
+                temp_pids.add(int(launch_pid))
+                self.processed_pids.add(int(launch_pid))
+                build = build_guid or installed_build or RobloxManager.get_roblox_version_string()
+
+                _update('waiting_process', 25, 'Waiting for background Roblox process…')
+                t0 = time.time()
+                dump_rm = None
+                base = 0
+                while time.time() - t0 < 25.0:
+                    if self._auto_dump_cancel:
+                        final_update = {'stage': 'cancelled', 'progress': 0,
+                                        'message': 'Auto-dump cancelled.', 'state': 'cancelled'}
+                        return
+                    all_now = set(RobloxManager.find_all_roblox_pids())
+                    new_now = all_now - before_pids
+                    temp_pids.update(new_now)
+                    for p in temp_pids:
+                        self.processed_pids.add(p)
+                    RobloxManager.hide_roblox_windows(temp_pids)
+
+                    # Pick live child PID if bootstrapper re-execed, else launch_pid
+                    candidates = list(new_now) or ([launch_pid] if launch_pid in all_now else [])
+                    for cand_pid in candidates:
+                        probe_rm = RobloxManager(pid=cand_pid)
+                        if probe_rm.attach_pid(cand_pid):
+                            b = probe_rm.get_roblox_base()
+                            if b and probe_rm.read_memory_external(b, 64):
+                                dump_rm = probe_rm
+                                base = b
+                                break
+                    if dump_rm and base:
+                        break
+                    time.sleep(0.4)
+
+                if not dump_rm or not base:
+                    final_update = {'stage': 'failed', 'progress': 0,
+                                    'message': 'Timed out waiting for Roblox memory.',
+                                    'state': 'failed'}
+                    return
+
+                is_clean = True
+            else:
+                if not self.roblox_manager:
+                    final_update = {'stage': 'failed', 'progress': 0,
+                                    'message': 'RobloxManager unavailable.', 'state': 'failed'}
+                    return
+                if not self.roblox_manager.is_attached:
+                    self.roblox_manager.attach()
+                if not self.roblox_manager.is_attached:
+                    final_update = {'stage': 'failed', 'progress': 0,
+                                    'message': 'Open Roblox first to dump live.', 'state': 'failed'}
+                    return
+                dump_rm = self.roblox_manager
+                base = dump_rm.get_roblox_base()
+                if not base:
+                    final_update = {'stage': 'failed', 'progress': 0,
+                                    'message': 'Could not resolve Roblox module base.', 'state': 'failed'}
+                    return
+                get_running = getattr(dump_rm, 'get_running_build_string', None)
+                build = (get_running() if callable(get_running) else '') or installed_build or RobloxManager.get_roblox_version_string()
+                has_applied = bool(RobloxManager.clientapp_json_has_flags()) or bool(
+                    self.flag_manager and getattr(self.flag_manager, 'flags_applied', False)
+                )
+                is_clean = not has_applied
+
+            _update('waiting_flags', 35, 'Scanning Roblox memory for FFlagList…')
+            best_flags, best_structs, values_read, cancelled = self._run_discovery_with_settle(
+                dump_rm, base, build,
+                with_values=with_values,
+                is_clean=is_clean,
+                mode=mode,
+                progress=_scan_progress,
+                should_cancel=lambda: self._auto_dump_cancel,
+            )
+            if cancelled:
+                final_update = {'stage': 'cancelled', 'progress': 0,
+                                'message': 'Auto-dump cancelled.', 'state': 'cancelled'}
+                return
+            if not best_flags or not best_structs.get('Pointer'):
+                final_update = {'stage': 'failed', 'progress': 0,
+                                'message': 'Self-Dumper could not find a complete FFlagList layout.',
+                                'state': 'failed'}
+                return
+
+            if hidden_launch:
+                _update('cleaning_up', 98, 'Closing temporary Roblox & restoring config…')
+
+            final_update = {
+                'stage': 'done',
+                'progress': 100,
+                'message': (
+                    f'Captured {len(best_flags)} flags'
+                    + (f' & {values_read} values' if values_read else '')
+                    + (f' for {build}.' if build else '.')
+                ),
+                'state': 'done',
+                'pointer': best_structs.get('Pointer', 0),
+                'to_flag': best_structs.get('ToFlag', 0),
+                'to_value': best_structs.get('ToValue', 0),
+                'flag_count': len(best_flags),
+                'values_read': values_read,
+                'build_version': build,
+            }
+            log(f"[+] Self-Dumper complete: {len(best_flags)} flags ({build})", (100, 255, 160))
+        except Exception as e:
+            import traceback as _tb
+            log(f"[!] Auto-dump failed: {type(e).__name__}: {e}", (255, 120, 120))
+            log(_tb.format_exc(), (255, 120, 120))
+            final_update = {
+                'stage': self._auto_dump_state.get('stage') or 'failed',
+                'progress': 0,
+                'message': f'Auto-dump failed ({type(e).__name__}: {e}).',
+                'state': 'failed',
+            }
+        finally:
+            if hidden_launch:
+                if temp_pids:
+                    try:
+                        RobloxManager.terminate_pids(temp_pids)
+                    except Exception:
+                        pass
+                if backup is not None:
+                    self._restore_clientapp_files(backup)
+                self._end_clean_read()
+                if self.flag_manager and self.settings.get('auto_apply', False):
+                    try:
+                        self.flag_manager.sync_json_to_roblox(self.roblox_manager)
+                    except Exception:
+                        pass
+            self._auto_dump_state.update(final_update)
+
+    def get_discovery_status(self):
+        """Read-only snapshot for the Dumper tab."""
+        status = {
+            'enabled': bool(self.settings.get('offset_discovery_enabled', True)),
+            'auto_self_heal': bool(self.settings.get('auto_self_heal_offsets', True)),
+            'source_id': None,
+            'source_build': None,
+            'roblox_build': None,
+            'pointer': 0,
+            'to_flag': 0,
+            'to_value': 0,
+            'flag_count': 0,
+            'generated_at': 0,
+            'attached': False,
+        }
+        try:
+            from src.core import offset_loader
+            status['source_id'] = offset_loader.last_source_id()
+            status['source_build'] = offset_loader.last_source_build()
+            status.update(offset_loader.session_layout())
+            if not status['flag_count']:
+                cached = offset_loader.cached_status()
+                if cached.get('exists'):
+                    status['flag_count'] = int(cached.get('flag_count') or 0)
+                    status['generated_at'] = int(cached.get('generated_at') or 0)
+                    if not status['source_build']:
+                        status['source_build'] = cached.get('build_version')
+                    if not status['source_id']:
+                        status['source_id'] = offset_loader.SRC_DISK_CACHE
+        except Exception:
+            pass
+        try:
+            from src.core.roblox_manager import RobloxManager
+            build = RobloxManager.get_roblox_version_string()
+            if build and build != 'unknown':
+                status['roblox_build'] = build
+            status['attached'] = bool(self.roblox_manager
+                                      and self.roblox_manager.is_attached)
+        except Exception:
+            pass
+        return status
+
+    def run_discovery_scan(self):
+        """Force a fresh read of the attached client, bypassing the warm cache."""
+        if not self.roblox_manager or not self.roblox_manager.is_attached:
+            log("[discovery] Roblox is not running, nothing to read", (255, 200, 100))
+            return {'success': False, 'message': 'Open Roblox first, or click Auto-Dump Now.'}
+        try:
+            from src.core import offset_loader
+            from src.core.roblox_manager import RobloxManager
+            base = self.roblox_manager.get_roblox_base()
+            if not base:
+                return {'success': False,
+                        'message': 'Could not resolve the Roblox module base.'}
+            get_running = getattr(self.roblox_manager, 'get_running_build_string', None)
+            build = (get_running() if callable(get_running) else '') or RobloxManager.get_roblox_version_string()
+            flags, structs = offset_loader.load_offsets(
+                base_addr=base,
+                build_version=build,
+                reader=self.roblox_manager,
+                force_discovery=True,
+            )
+            source = offset_loader.last_source_id()
+            fm = getattr(self, 'flag_manager', None)
+            if flags and fm:
+                fm.adopt_known_flags(flags)
+        except Exception as e:
+            log(f"[discovery] scan failed: {type(e).__name__}", (255, 120, 120))
+            return {'success': False, 'message': 'The scan could not be completed.'}
+        if source != offset_loader.SRC_LIVE_DISCOVERY or not flags or not structs.get('Pointer'):
+            return {'success': False,
+                    'message': 'The local read found no usable FFlagList layout.'}
+        return {'success': True, 'message': f'Read {len(flags)} flags from the client.'}
+
+    def launch_roblox_clean(self):
+        """Start Roblox with NOTHING applied, so the flags still hold the
+        values Roblox shipped.
+
+        Reading defaults off a client FFM has already written to just reads
+        FFM's own values back, so every path that could write has to be shut
+        off first:
+          - ClientAppSettings.json is cleared, or Roblox reads flags at start
+          - the launch patches nothing
+          - the PID is marked processed, so auto-apply skips it
+          - the watchdog is paused, since it re-enforces on a timer and does
+            NOT check auto_apply -- only this pause stops it
+        Enforcement resumes once the values have been read.
+        """
+        if not self.roblox_manager or not self.flag_manager:
+            return {'success': False, 'message': 'Not ready.'}
+        if self.roblox_manager.find_roblox_process():
+            return {'success': False, 'message': 'Roblox is already running.'}
+
+        self.clear_clientapp_json()
+        self.flag_manager.pause_watchdog()
+        self._clean_read_pending = True
+        log("[discovery] launching Roblox with no flags applied so the "
+            "values read back are Roblox's own", (100, 200, 255))
+        try:
+            ok, pid, _a, _b = self.roblox_manager.launch_and_patch_roblox([])
+        except Exception as e:
+            self.flag_manager.resume_watchdog()
+            self._clean_read_pending = False
+            log(f"[discovery] clean launch failed: {type(e).__name__}",
+                (255, 120, 120))
+            return {'success': False, 'message': 'Roblox could not be started.'}
+        if not ok:
+            self.flag_manager.resume_watchdog()
+            self._clean_read_pending = False
+            return {'success': False, 'message': 'Roblox could not be started.'}
+
+        # Claim the PID before the monitor loop sees it, so auto-apply treats
+        # it as already handled.
+        self.processed_pids.add(pid)
+        return {'success': True,
+                'message': 'Roblox is starting with no flags applied. '
+                           'When it is up, press Scan now.'}
+
+    def _clean_read_in_progress(self):
+        """True while a clean read (Dumper -> Open Roblox clean) is live.
+
+        Everything that writes flags has to consult this. Claiming the launch
+        PID is not enough on its own: Roblox re-execs itself on some startups,
+        so the PID returned by CreateProcessW is not always the one the monitor
+        later sees, and that new PID would get auto-applied.
+        """
+        return bool(getattr(self, '_clean_read_pending', False))
+
+    def _end_clean_read(self):
+        """Let enforcement resume after a clean read."""
+        if not getattr(self, '_clean_read_pending', False):
+            return
+        self._clean_read_pending = False
+        try:
+            self.flag_manager.resume_watchdog()
+            log("[discovery] clean read finished, flag enforcement resumed",
+                (180, 180, 180))
+        except Exception:
+            pass
+
+    # ─── Dumper scan, run in the background so the UI can animate ───
+
+    def _reset_scan_state(self):
+        self._scan_state = {
+            'state': 'idle',      # idle | running | done | failed
+            'stage': '',          # regions | map | walk | types | values
+            'regions': 0, 'pointer': 0, 'to_flag': 0, 'to_value': 0,
+            'walked': 0, 'exported': 0, 'typed': 0, 'read': 0, 'total': 0,
+            'name': '', 'value': '',
+            'recent': [], 'seq': 0,   # stream lines since start; seq counts them
+            'flag_count': 0, 'values_read': 0,
+            'message': '', 'with_values': False,
+        }
+
+    def get_scan_progress(self):
+        """Poll target for the Dumper's scan animation. Pure read."""
+        if not hasattr(self, '_scan_state'):
+            self._reset_scan_state()
+        return dict(self._scan_state)
+
+    def start_discovery_scan(self, with_values=None):
+        """Kick off a scan on a worker thread and return at once.
+
+        Run in the background on purpose: the scan takes several seconds, and
+        the UI has to stay responsive to poll the counters it is animating.
+        """
+        if not hasattr(self, '_scan_state'):
+            self._reset_scan_state()
+        if self._scan_state.get('state') == 'running':
+            return {'success': False, 'message': 'A scan is already running.'}
+        if not self.roblox_manager or not self.roblox_manager.is_attached:
+            return {'success': False, 'message': 'Open Roblox first.'}
+
+        if with_values is None:
+            with_values = bool(self.settings.get('offset_dump_values', False))
+        self._reset_scan_state()
+        self._scan_state.update(state='running', stage='regions',
+                                with_values=bool(with_values))
+        threading.Thread(target=self._discovery_scan_worker,
+                         args=(bool(with_values),), daemon=True).start()
+        return {'success': True, 'message': 'Scanning…'}
+
+    def _discovery_scan_worker(self, with_values):
+        from src.core import offset_loader, offset_discovery
+        from src.core.roblox_manager import RobloxManager, _mem_lock
+
+        def progress(info):
+            self._scan_state.update(info)
+            if info.get('name'):
+                # A poll only sees the latest name, so keep the ones since the
+                # last poll too and the Dumper can flood them all in. Replaced,
+                # not appended, so a poll mid-serialise never sees it change.
+                line = info['name'] + (f" = {info['value']}" if 'value' in info else '')
+                self._scan_state['recent'] = (self._scan_state['recent'] + [line])[-SCAN_STREAM_KEEP:]
+                self._scan_state['seq'] += 1
+
+        try:
+            base = self.roblox_manager.get_roblox_base()
+            if not base:
+                raise RuntimeError('no module base')
+            get_running = getattr(self.roblox_manager, 'get_running_build_string', None)
+            build = (get_running() if callable(get_running) else '') or RobloxManager.get_roblox_version_string()
+            with _mem_lock:
+                flags, structs = offset_discovery.discover_offsets(
+                    self.roblox_manager, base,
+                    int(getattr(self.roblox_manager, 'module_size', 0) or 0),
+                    progress=progress)
+            if not flags or not structs.get('Pointer'):
+                self._scan_state.update(
+                    state='failed',
+                    message='No usable FFlagList layout found in Roblox memory.')
+                return
+
+            # Reading values is part of the same run when asked for, so the
+            # animation stays one continuous sequence.
+            values_read = 0
+            if with_values:
+                self._scan_state.update(stage='values')
+                with _mem_lock:
+                    values_read = offset_discovery.read_flag_values(
+                        self.roblox_manager, flags, progress=progress)
+                if values_read:
+                    try:
+                        from src.core import flag_defaults
+                        flag_defaults.save_from_flags(flags, build)
+                    except Exception as e:
+                        log(f"[discovery] could not save defaults: "
+                            f"{type(e).__name__}", (255, 200, 100))
+            self._end_clean_read()
+
+            offset_loader.adopt_discovery(flags, structs, base, build)
+            fm = getattr(self, 'flag_manager', None)
+            if fm:
+                try:
+                    fm.adopt_known_flags(flags)
+                except Exception:
+                    pass
+            self._scan_state.update(
+                state='done', stage='done',
+                flag_count=len(flags), values_read=values_read,
+                message=f'Read {len(flags)} flags from the client.'
+                        + (f' {values_read} values captured.' if values_read else ''))
+        except Exception as e:
+            log(f"[discovery] scan failed: {type(e).__name__}", (255, 120, 120))
+            self._scan_state.update(state='failed',
+                                    message='The scan could not be completed.')
+
+    def set_offset_dump_values(self, value):
+        """Whether a scan also reads every flag's value."""
+        self.settings['offset_dump_values'] = bool(value)
+        Config.save_settings(self.settings)
+        log(f"[+] Capture default values during a scan: "
+            f"{'ON' if value else 'OFF'}")
+
+    def read_flag_values(self):
+        """Read what every loaded flag currently holds."""
+        if not self.roblox_manager or not self.roblox_manager.is_attached:
+            return {'success': False, 'message': 'Open Roblox first.'}
+        from src.core import offset_loader
+        flags = offset_loader.session_flags()
+        if not flags:
+            return {'success': False,
+                    'message': 'No offsets are loaded yet. Scan first.'}
+        if offset_loader.last_source_id() not in (
+            offset_loader.SRC_LIVE_DISCOVERY,
+            offset_loader.SRC_DISK_CACHE,
+        ):
+            return {'success': False,
+                    'message': 'These offsets came from the offline catalog, '
+                               'not a local self-dump. Run a local scan first, '
+                               'then read the values.'}
+        try:
+            from src.core.roblox_manager import _mem_lock
+            from src.core import offset_discovery
+            with _mem_lock:
+                read = offset_discovery.read_flag_values(
+                    self.roblox_manager, flags)
+        except Exception as e:
+            log(f"[discovery] value read failed: {type(e).__name__}",
+                (255, 120, 120))
+            return {'success': False, 'message': 'The values could not be read.'}
+        if not read:
+            return {'success': False, 'message': 'No values could be read.'}
+        return {'success': True,
+                'message': f'Read {read} values. Exports now include them.'}
+
+    def probe_flag_types(self):
+        """Diagnostic: can a flag's TYPE be recovered from the client?
+
+        Roblox stores the bare flag name, so a dump has no type and no prefix.
+        This buckets every flag by its descriptor's vtable and labels the
+        buckets with a small set of flags whose type is known. If the buckets
+        come out clean, the type of every flag can be recovered without
+        downloading anyone else's dump.
+        """
+        if not self.roblox_manager or not self.roblox_manager.is_attached:
+            return {'success': False, 'message': 'Open Roblox first.'}
+        from src.core import offset_loader, offset_discovery
+        structs = offset_loader.session_layout()
+        layout = {'Pointer': structs.get('pointer'),
+                  'ToFlag': structs.get('to_flag'),
+                  'ToValue': structs.get('to_value')}
+        if not layout['Pointer'] or not layout['ToFlag']:
+            return {'success': False,
+                    'message': 'Scan first; this needs a local layout.'}
+        base = self.roblox_manager.get_roblox_base()
+        try:
+            from src.core.roblox_manager import _mem_lock
+            with _mem_lock:
+                report = offset_discovery.probe_value_types(
+                    self.roblox_manager, base,
+                    int(getattr(self.roblox_manager, 'module_size', 0) or 0)
+                    or offset_discovery.FALLBACK_MODULE_SIZE,
+                    layout, offset_discovery.sample_known_types())
+        except Exception as e:
+            log(f"[discovery] type probe failed: {type(e).__name__}",
+                (255, 120, 120))
+            return {'success': False, 'message': 'The probe could not run.'}
+        if report.get('error'):
+            return {'success': False, 'message': report['error']}
+        log(f"[discovery] type probe walked {report['walked']} flags into "
+            f"{len(report['buckets'])} descriptor groups", (100, 255, 200))
+        for vt, info in report['buckets'].items():
+            log(f"[discovery]   vtable {vt}: {info['count']} flags, "
+                f"known={info['known_types'] or 'none'}, "
+                f"e.g. {', '.join(info['sample'])}", (180, 180, 180))
+        return {'success': True, 'report': report,
+                'message': f"{len(report['buckets'])} descriptor groups over "
+                           f"{report['walked']} flags. See the scan log."}
+
+    def export_offsets_to_file(self, fmt='hpp'):
+        """Save the offsets currently in use via the OS Save dialog."""
+        from src.core import offset_loader
+        if not self._window:
+            return {'success': False, 'message': 'Window not ready.'}
+        payload = offset_loader.export_offsets(fmt)
+        if not payload:
+            return {'success': False,
+                    'message': 'No offsets are loaded yet. Scan or open Roblox first.'}
+
+        ext = {'hpp': 'hpp', 'json': 'json', 'txt': 'txt'}.get(fmt, 'txt')
+        file_types = {
+            # pywebview validates the description against [\w ]+ and raises
+            # before the dialog opens, so no punctuation here ("C++" fails).
+            'hpp': ('Header Files (*.hpp)', 'All Files (*.*)'),
+            'json': ('JSON Files (*.json)', 'All Files (*.*)'),
+            'txt': ('Text Files (*.txt)', 'All Files (*.*)'),
+        }[fmt]
+        build = offset_loader.last_source_build() or 'offsets'
+        try:
+            result = self._window.create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename=f"FFlags_{build}.{ext}",
+                file_types=file_types,
+            )
+            if not result:
+                return {'success': False, 'message': 'Export cancelled.'}
+            file_path = result if isinstance(result, str) else result[0]
+            with open(file_path, 'w', encoding='utf-8') as f:
+                f.write(payload)
+        except Exception as e:
+            log(f"[discovery] export failed: {type(e).__name__}", (255, 120, 120))
+            return {'success': False, 'message': 'The file could not be written.'}
+        log(f"[discovery] exported offsets to {os.path.basename(file_path)}",
+            (100, 255, 100))
+        return {'success': True,
+                'message': f'Saved {os.path.basename(file_path)}.'}
+
+    def set_offset_dump_keep(self, value):
+        """How many offset dumps to keep on disk, counting the current one."""
+        try:
+            val = max(1, min(int(value), 10))
+        except (ValueError, TypeError):
+            return
+        self.settings['offset_dump_keep'] = val
+        Config.save_settings(self.settings)
+        log(f"[+] Offset dumps kept: {val}"
+            + ("" if val > 1 else " (new dumps replace the old one)"))
 
     def set_scheduled_apply_delay(self, seconds):
         """B2 Scheduled Apply: 0 = off (instant), else delay memory injection
@@ -1181,7 +2523,11 @@ class Api:
         return {"enabled": enabled, **result}
 
     def set_promo_dismissed(self, value):
+        # Record WHICH version was dismissed. get_settings only honours the
+        # dismissal while the version still matches, so an update brings the
+        # credits back once instead of silencing them forever.
         self.settings['promo_dismissed'] = bool(value)
+        self.settings['promo_dismissed_version'] = get_current_version()
         Config.save_settings(self.settings)
 
     def get_content_filter(self):
@@ -1355,11 +2701,18 @@ class Api:
         chunk = source_list[offset : offset + limit]
         
         for name in chunk:
-            # Priority: 1. Official Scanner Type, 2. Prefix Guess, 3. Value Guess (from added list)
-            expected = self.flag_manager.official_types.get(name) or \
-                       infer_type_from_name(name) or \
-                       user_flags_dict.get(name) or \
-                       'unknown'
+            # Priority: the dump's own type, then the name prefix, then what
+            # the user configured. "unknown" counts as absent -- a download
+            # source reports it for every flag, because Roblox stores names
+            # without their prefix, and letting it short-circuit hid types FFM
+            # already knew. A local dump reads the real type out of the client.
+            dumped = self.flag_manager.official_types.get(name)
+            if dumped == 'unknown':
+                dumped = None
+            expected = (dumped
+                        or infer_type_from_name(name)
+                        or user_flags_dict.get(name)
+                        or 'unknown')
 
             prefix = get_flag_prefix(name)
             results.append({
@@ -1877,6 +3230,8 @@ class Api:
             try:
                 # Try to attach (not required — JSON works without Roblox running)
                 self.roblox_manager.attach()
+                if self.roblox_manager.is_attached and not self._clean_read_in_progress():
+                    self._maybe_self_heal_offsets(getattr(self.roblox_manager, 'pid', None))
                 if not skip_json:
                     log("[*] Applying flags (hybrid: JSON + live memory)...", (100, 255, 255))
                 applied_count = self.flag_manager.apply_flags_hybrid(
@@ -1925,8 +3280,15 @@ class Api:
         self._is_applying = True
         def do_launch():
             try:
+                if self._startup_is_busy() and hasattr(self, '_startup_sync_lock'):
+                    log("[*] Waiting for startup Roblox update / Self-Dumper to finish before launch...", (100, 220, 255))
+                    with self._startup_sync_lock:
+                        pass
                 log("[*] Launch & Apply: JSON + early patching...", (100, 255, 255))
                 self.flag_manager.launch_and_apply(self.roblox_manager)
+                if self.roblox_manager.is_attached and not self._clean_read_in_progress():
+                    if self._maybe_self_heal_offsets(getattr(self.roblox_manager, 'pid', None)):
+                        self.flag_manager.apply_flags_hybrid(self.roblox_manager, skip_json=True)
             except Exception as e:
                 log(f"[-] CRITICAL CRASH in launch logic: {e}", (255, 50, 50))
                 import traceback
@@ -1974,6 +3336,9 @@ class Api:
                 # Now launch with early patching
                 log("[*] Relaunching with all flags pre-patched...", (100, 255, 255))
                 self.flag_manager.launch_and_apply(self.roblox_manager)
+                if self.roblox_manager.is_attached and not self._clean_read_in_progress():
+                    if self._maybe_self_heal_offsets(getattr(self.roblox_manager, 'pid', None)):
+                        self.flag_manager.apply_flags_hybrid(self.roblox_manager, skip_json=True)
             except Exception as e:
                 log(f"[-] CRASH in reapply: {e}", (255, 50, 50))
                 import traceback
@@ -2107,13 +3472,27 @@ class Api:
         log(f"[+] Toggle-flags hotkey: {key or 'cleared'}")
         return {'ok': True}
 
+    def get_flag_default(self, name):
+        """What "Revert to Default" would write, for showing in the menu.
+
+        Read-only, and resolved by the same function the revert itself uses,
+        so the number on screen cannot disagree with the one written.
+        """
+        if not self.flag_manager:
+            return {'value': None, 'source': 'none'}
+        try:
+            value, source = self.flag_manager.resolve_default_value(name)
+        except Exception:
+            return {'value': None, 'source': 'none'}
+        return {'value': value, 'source': source}
+
     def revert_flag_to_original(self, name):
         """Write a single flag's captured original value back into the live
         process, then read it back to confirm. Used by the right-click menu.
 
-        Reverting only works for numeric/bool flags that were applied to live
-        memory; string / JSON-only flags have no in-memory value to revert and
-        only reset on the next launch."""
+        Works for every typed flag, strings included -- a string of 15 bytes
+        or less is written inline, and a longer one is refused by the writer
+        and restored at the next launch instead."""
         if not self.flag_manager:
             return {'ok': False, 'error': 'Not ready'}
         if self.roblox_manager:
@@ -2131,7 +3510,8 @@ class Api:
         reason_msg = {
             'not_found': f"{name} is not in your configuration.",
             'not_attached': "Roblox isn't running — can't revert live. It will reset on next launch.",
-            'not_memory_writable': f"{name} is a string/JSON-only flag — it has no live value to revert (resets on next launch).",
+            'not_memory_writable': f"{name} has no known type, so there is nothing to write at its address.",
+            'too_long_for_live': f"{name}'s default is longer than 15 bytes, which cannot be written to a running client safely. It will be restored at the next launch.",
             'no_original': f"{name} has no captured original and no known default to revert to.",
             'write_failed': f"Revert write failed for {name} — its memory page may be locked (JSON-only).",
         }.get(res.get('reason'), f"Could not revert {name}.")
@@ -2379,13 +3759,18 @@ class Api:
         if not self.preset_manager:
             return False, "Manager not ready"
         try:
-            name, flags = _parse_preset_payload(raw_string, source_name='Imported Preset')
-            if not flags:
+            entries = _split_preset_bundle(raw_string) or [
+                _parse_preset_payload(raw_string, source_name='Imported Preset')]
+            added = []
+            for name, flags in entries:
+                if not flags:
+                    continue
+                display_name = name if name.endswith('(Imported)') else f"{name} (Imported)"
+                added.append(self.preset_manager.import_preset_from_file_data(display_name, flags))
+                log(f"[+] Imported preset '{display_name}' from clipboard with {len(flags)} flags")
+            if not added:
                 return False, "No valid flags found"
-            display_name = name if name.endswith('(Imported)') else f"{name} (Imported)"
-            new_preset = self.preset_manager.import_preset_from_file_data(display_name, flags)
-            log(f"[+] Imported preset '{display_name}' from clipboard with {len(flags)} flags")
-            return True, new_preset
+            return True, added[-1]
         except Exception as e:
             return False, str(e)
 
@@ -2427,17 +3812,20 @@ class Api:
 
             base = os.path.basename(file_path)
             try:
-                name, flags = _parse_preset_payload(raw, source_name=base)
+                entries = _split_preset_bundle(raw) or [_parse_preset_payload(raw, source_name=base)]
             except Exception as e:
                 log(f"[-] Preset parse error: {e}", (255, 85, 85))
                 return {'ok': False, 'error': str(e)}
 
-            if not flags:
+            added = []
+            for name, flags in entries:
+                if not flags:
+                    continue
+                added.append(self.preset_manager.import_preset_from_file_data(name, flags))
+                log(f"[+] Imported preset '{name}' from {base} ({len(flags)} flags)")
+            if not added:
                 return {'ok': False, 'error': 'No flags found in file'}
-
-            new_preset = self.preset_manager.import_preset_from_file_data(name, flags)
-            log(f"[+] Imported preset '{name}' from {base} ({len(flags)} flags)")
-            return {'ok': True, 'preset': new_preset}
+            return {'ok': True, 'preset': added[-1]}
         except Exception as e:
             log(f"[-] Preset import error: {e}", (255, 85, 85))
             return {'ok': False, 'error': str(e)}
@@ -3235,6 +4623,8 @@ class Api:
                 if pid:
                     delay = int(self.settings.get('scheduled_apply_delay', 0) or 0)
                     auto_on = self.settings.get('auto_apply', False)
+                    if self._clean_read_in_progress():
+                        auto_on = False
                     new_pid = pid not in self.processed_pids
                     # Defense-in-depth: with auto-apply OFF and a NEW Roblox
                     # PID, verify ClientAppSettings.json is empty. If it
@@ -3298,8 +4688,14 @@ class Api:
                         # so we don't repeat the diagnostic check every tick.
                         if new_pid:
                             self.processed_pids.add(pid)
-                        # Just attach to update status
-                        self.roblox_manager.attach()
+                        # Just attach to update status, and background-heal offsets
+                        if self.roblox_manager.attach() and new_pid and not self._clean_read_in_progress():
+                            if self.settings.get('auto_self_heal_offsets', True):
+                                threading.Thread(
+                                    target=self._maybe_self_heal_offsets,
+                                    args=(pid,),
+                                    daemon=True,
+                                ).start()
                     # Fire any due scheduled injection for the still-running pid.
                     if pid in self._scheduled_due and time.time() >= self._scheduled_due[pid]:
                         del self._scheduled_due[pid]
@@ -3334,6 +4730,11 @@ class Api:
                     self._scheduled_due.clear()
                     self._last_seen_roblox_pid = None
                     self._awaiting_offsets_pid = None
+                    # Roblox is gone, so a clean read can no longer happen on
+                    # this launch. Without this, launching clean and never
+                    # pressing scan leaves the watchdog paused for good.
+                    if just_exited:
+                        self._end_clean_read()
                     if just_exited and self._should_wipe_clientapp():
                         log("[*] Roblox closed — clearing ClientAppSettings.json", (180, 200, 180))
                         try:
@@ -3343,6 +4744,9 @@ class Api:
                     elif just_exited and self.settings.get('auto_apply', False):
                         log("[*] Roblox closed — leaving ClientAppSettings.json (Auto Apply on)",
                             (180, 200, 180))
+                    if just_exited and getattr(self, '_deferred_update_pending', False):
+                        self._deferred_update_pending = False
+                        self.trigger_startup_sync()
                     # Idle enforcement: with auto-apply OFF and Roblox closed,
                     # no flags should ever sit on disk — wipe leftovers from a
                     # manual Apply, a prior session, or a crash (not just the

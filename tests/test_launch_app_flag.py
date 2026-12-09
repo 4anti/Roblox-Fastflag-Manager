@@ -14,7 +14,8 @@ def test_launch_and_patch_passes_app_flag(tmp_path, monkeypatch):
         RobloxManager, "get_roblox_version_dir", staticmethod(lambda: str(vdir))
     )
     monkeypatch.setattr(deployment, "get_latest_production_guid", lambda: None)
-    monkeypatch.setattr(RobloxManager, "is_roblox_running", staticmethod(lambda: False))
+    monkeypatch.setattr(RobloxManager, "is_roblox_running",
+                        staticmethod(lambda exe="robloxplayerbeta.exe": False))
     monkeypatch.setattr(fixer, "prune_stock_non_production",
                         lambda *_a, **_k: {"removed": [], "failed": [], "kept": None})
     monkeypatch.setattr(channel, "pin_production_channel", lambda: True)
@@ -53,7 +54,8 @@ def test_launch_and_patch_prefers_production_folder(tmp_path, monkeypatch):
                         staticmethod(lambda: None))
     monkeypatch.setattr(deployment, "get_latest_production_guid",
                         lambda: "version-ddf602d9cfe44005")
-    monkeypatch.setattr(RobloxManager, "is_roblox_running", staticmethod(lambda: False))
+    monkeypatch.setattr(RobloxManager, "is_roblox_running",
+                        staticmethod(lambda exe="robloxplayerbeta.exe": False))
     monkeypatch.setattr(fixer, "prune_stock_non_production",
                         lambda *_a, **_k: {"removed": [], "failed": [], "kept": None})
     monkeypatch.setattr(channel, "pin_production_channel", lambda: True)
@@ -82,7 +84,8 @@ def _stub_launch_dir(tmp_path, monkeypatch):
         RobloxManager, "get_roblox_version_dir", staticmethod(lambda: str(vdir))
     )
     monkeypatch.setattr(deployment, "get_latest_production_guid", lambda: None)
-    monkeypatch.setattr(RobloxManager, "is_roblox_running", staticmethod(lambda: False))
+    monkeypatch.setattr(RobloxManager, "is_roblox_running",
+                        staticmethod(lambda exe="robloxplayerbeta.exe": False))
     monkeypatch.setattr(fixer, "prune_stock_non_production",
                         lambda *_a, **_k: {"removed": [], "failed": [], "kept": None})
     captured = {}

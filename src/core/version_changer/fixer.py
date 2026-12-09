@@ -161,11 +161,17 @@ def _production_folder_name(production_guid: str) -> str:
 
 
 def prune_non_production_builds(versions_root: str, production_guid: str) -> dict:
-    """Delete version-* folders in `versions_root` that are not production latest.
+    """Delete leftover PLAYER builds in `versions_root` that are not production latest.
 
     Only runs when the production folder already has a player exe, so a failed
     delete can never leave the user with zero Roblox. Leftover other-channel or
     previous-production folders are what keep Launch/Play on the wrong client.
+
+    Roblox installs the player and Roblox Studio as sibling version-* folders in
+    the same Versions tree, and `production_guid` is always a player build, so a
+    candidate is only removed when it can be positively identified as a player
+    build. Anything else (Studio, a half-removed folder, a future Roblox product)
+    is left alone.
     """
     from src.utils.logger import log
     empty = {"removed": [], "failed": [], "kept": None}
@@ -187,6 +193,8 @@ def prune_non_production_builds(versions_root: str, production_guid: str) -> dic
         path = os.path.join(versions_root, name)
         if not os.path.isdir(path):
             continue
+        if not _is_complete_player_build(path):
+            continue  # Roblox Studio installs live in this same tree
         err = _remove_leftover_build(path)
         if err:
             failed.append(name)
@@ -220,6 +228,12 @@ def prune_stock_non_production(production_guid: str) -> dict:
         from src.core.roblox_manager import RobloxManager
         stock = RobloxManager.get_stock_versions_root()
         if not stock or not os.path.isdir(stock):
+            return empty
+        # The stock Versions tree is shared with Roblox Studio; deleting inside
+        # it while either product is live yanks files from a running process and
+        # leaves a part-removed build behind.
+        if (RobloxManager.is_roblox_running()
+                or RobloxManager.is_roblox_running("robloxstudiobeta.exe")):
             return empty
         return prune_non_production_builds(stock, production_guid)
     except Exception:

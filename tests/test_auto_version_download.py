@@ -40,11 +40,8 @@ def _stub_common(monkeypatch):
     # Never delete real Roblox folders from a unit test.
     monkeypatch.setattr(fixer, "prune_stock_non_production",
                         lambda *_a, **_k: {"removed": [], "failed": [], "kept": None})
-    monkeypatch.setattr(RobloxManager, "is_roblox_running", staticmethod(lambda: False))
-    # Stub offset_loader.fetch_latest_build so the offset-refresh branch
-    # doesn't do network work either.
-    from src.core import offset_loader
-    monkeypatch.setattr(offset_loader, "fetch_latest_build", lambda: None)
+    monkeypatch.setattr(RobloxManager, "is_roblox_running",
+                        staticmethod(lambda exe="robloxplayerbeta.exe": False))
 
 
 def test_auto_version_triggers_download_when_installed_lags_latest(api, monkeypatch):

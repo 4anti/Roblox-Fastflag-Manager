@@ -160,3 +160,43 @@ def test_idle_clear_still_runs_when_startup_write_expired(tmp_path, monkeypatch)
                         staticmethod(lambda: True))
     api._reconcile_idle_clear()
     assert cleared == [True]
+
+
+def _bloxstrap_build(local, guid):
+    vdir = local / "Bloxstrap" / "Versions" / guid
+    vdir.mkdir(parents=True)
+    (vdir / "RobloxPlayerBeta.exe").write_bytes(b"exe")
+    return vdir
+
+
+def _enable_fps_flag():
+    Config.USER_FLAGS_FILE.write_text(json.dumps([
+        {"name": "FFlagDebugDisplayFPS", "value": "True",
+         "type": "bool", "enabled": True}
+    ]), encoding="utf-8")
+
+
+def test_bootstrapper_only_writes_launch_build_not_newest(tmp_path, monkeypatch):
+    _, local = _isolate_app(tmp_path, monkeypatch)
+    launch = _bloxstrap_build(local, "version-launch")
+    newest = _bloxstrap_build(local, "version-newest")
+    os.utime(launch, (1, 1))
+    _enable_fps_flag()
+    monkeypatch.setattr(RobloxManager, "version_dir_for_guid",
+                        staticmethod(lambda g: str(launch) if g else None))
+    assert bootstrap_launch.write_startup_flags("version-launch") is True
+    data = _read(launch / "ClientSettings" / "ClientAppSettings.json")
+    assert data["FFlagDebugDisplayFPS"] == "True"
+    assert not (newest / "ClientSettings" / "ClientAppSettings.json").exists()
+
+
+def test_third_party_launch_build_does_not_block_when_stock_exists(tmp_path, monkeypatch):
+    _, local = _isolate_app(tmp_path, monkeypatch)
+    _mk_player(local, "version-stock")
+    blox = _bloxstrap_build(local, "version-blox")
+    _enable_fps_flag()
+    monkeypatch.setattr(RobloxManager, "version_dir_for_guid",
+                        staticmethod(lambda g: str(blox) if g else None))
+    assert bootstrap_launch.write_startup_flags("version-blox") is True
+    # The bootstrapper's own settings stay untouched.
+    assert not (blox / "ClientSettings" / "ClientAppSettings.json").exists()

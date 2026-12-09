@@ -154,8 +154,8 @@ def test_set_ui_theme_persists_new_ids(monkeypatch):
 def test_checker_compare_label_is_not_hash_compare():
     html = _index_text()
     assert "Comparing version hashes" not in html
-    assert "Comparing Roblox vs offset dump" in html
-    assert "CDN latest:" in html
-    assert "Offset dump:" in html
+    assert "Verifying build parity" in html
+    assert "Channel latest:" in html
+    assert "Local dump:" in html
     assert 'key: "compare"' in html
     assert "rvcGuidDetail" in html

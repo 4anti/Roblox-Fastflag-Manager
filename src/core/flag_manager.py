@@ -192,6 +192,50 @@ class FlagManager:
         with self._lock:
             self._killswitch_bind = key or ''
 
+    def resolve_default_value(self, name, flag=None):
+        """What a revert would write, and where it came from.
+
+        Order: the value captured when the flag was first applied, then the
+        value read out of the client by the Dumper, then a guess from the name
+        prefix. Returns (value_as_str_or_None, source).
+        """
+        if flag is None:
+            with self._lock:
+                flag = next((f for f in self.user_flags if f['name'] == name), None)
+        # "" is what many string flags actually ship with, so for those it is
+        # a real default. For every other type it means nothing was captured.
+        flag_type = (flag or {}).get('type', 'string')
+
+        def usable(v):
+            return v is not None and (flag_type == 'string' or str(v) != '')
+
+        original = (flag or {}).get('original_value')
+        if usable(original):
+            return str(original), 'captured'
+        stored = self._stored_default(name)
+        if usable(stored):
+            return str(stored), 'dump'
+        from src.utils.helpers import get_default_value
+        guess = get_default_value(name)
+        if guess is None or str(guess) == '':
+            return None, 'none'
+        return str(guess), 'guess'
+
+    @staticmethod
+    def _stored_default(name):
+        """The value this flag held when it was read out of the client, or
+        None. Only consulted while local discovery is on, because that is the
+        only mode in which the store describes the offsets actually in use."""
+        try:
+            from src.utils.config import Config
+            if not Config.load_settings().get('offset_discovery_enabled', False):
+                return None
+            from src.core import flag_defaults
+            from src.utils.helpers import clean_flag_name
+            return flag_defaults.get(clean_flag_name(name))
+        except Exception:
+            return None
+
     def _revert_flag_in_memory(self, flag):
         """Write a flag's original value back into the live process.
 
@@ -202,27 +246,35 @@ class FlagManager:
         """
         if not self._rm or not self._rm.is_attached:
             return False
+        # Strings are written live wherever applying one is: write_flag_at_
+        # address keeps a value of 15 bytes or less inline and refuses longer
+        # ones itself, so the decision belongs there and not in a blanket gate
+        # here. Only a flag whose type is still unknown has nothing to write.
         flag_type = flag.get('type', 'string')
-        if flag_type in ('string', 'unknown'):
-            return False
-        original = flag.get('original_value')
-        if original is None or str(original) == '':
-            from src.utils.helpers import get_default_value
-            original = get_default_value(flag['name'])
-        if original is None or str(original) == '':
-            return False
+        if flag_type == 'unknown':
+            return False, 'not_memory_writable'
+        original, _src = self.resolve_default_value(flag['name'], flag)
+        if original is None:
+            return False, 'no_original'
         addr_data = self._rm.get_live_flag_address(flag['name'])
         if not addr_data or not self._rm.open_process_for_write():
-            return False
+            return False, 'write_failed'
         ok_any = False
+        last_msg = ''
         for addr_entry in addr_data:
             abs_addr = addr_entry['abs_addr']
             live_type = flag_type if flag_type != 'unknown' else addr_entry.get('type', 'unknown')
-            res, _ = self._rm.write_flag_at_address(live_type, abs_addr, str(original))
+            res, msg = self._rm.write_flag_at_address(live_type, abs_addr, str(original))
             ok_any = ok_any or res
+            last_msg = msg or last_msg
         if ok_any:
             flag['_was_active'] = False
-        return ok_any
+            return True, 'written'
+        # A value too long to live-write is not a locked page -- saying so sent
+        # a reader down the wrong path once already.
+        if str(last_msg).startswith('JSON_ONLY'):
+            return False, 'too_long_for_live'
+        return False, 'write_failed'
 
     def disable_all_live(self):
         """Push every flag's original value back into the running process and
@@ -244,7 +296,7 @@ class FlagManager:
             except Exception:
                 pass
             for flag in flags:
-                if self._revert_flag_in_memory(flag):
+                if self._revert_flag_in_memory(flag)[0]:
                     reverted += 1
         for flag in flags:
             flag['enabled'] = False
@@ -275,7 +327,7 @@ class FlagManager:
                 pass
             for flag in flags:
                 try:
-                    if self._revert_flag_in_memory(flag):
+                    if self._revert_flag_in_memory(flag)[0]:
                         reverted += 1
                 except Exception:
                     pass
@@ -311,9 +363,9 @@ class FlagManager:
             return {'ok': False, 'reason': 'not_attached'}
 
         flag_type = target.get('type', 'string')
-        if flag_type in ('string', 'unknown'):
-            # No in-memory representation we can safely write — JSON-only flags
-            # are baked in at launch and can't be reverted mid-session.
+        if flag_type == 'unknown':
+            # Nothing to write: without a type there is no representation to
+            # put at the address. Strings are handled by the writer itself.
             return {'ok': False, 'reason': 'not_memory_writable'}
 
         # Resolve the address if this session's cache doesn't have it yet.
@@ -323,15 +375,13 @@ class FlagManager:
             except Exception:
                 pass
 
-        original = target.get('original_value')
-        if original is None or str(original) == '':
-            from src.utils.helpers import get_default_value
-            original = get_default_value(name)
-        if original is None or str(original) == '':
+        original, _src = self.resolve_default_value(name, target)
+        if original is None:
             return {'ok': False, 'reason': 'no_original'}
 
-        if not self._revert_flag_in_memory(target):
-            return {'ok': False, 'reason': 'write_failed'}
+        written, why = self._revert_flag_in_memory(target)
+        if not written:
+            return {'ok': False, 'reason': why}
 
         # Set the flag's configured value to the original so the revert STICKS.
         # The flag stays enabled — the watchdog now enforces the original value
@@ -563,49 +613,64 @@ class FlagManager:
                 return True
         return False
 
+    def _adopt_known_map(self, known: dict[str, str]):
+        """Populate UI known-flag types/prefixes from {full_name: type_str} and heal user flags."""
+        from src.utils.helpers import get_flag_prefix, infer_type_from_name, infer_type
+
+        for full_name, ftype in known.items():
+            self.official_types[full_name] = ftype
+            prefix = get_flag_prefix(full_name)
+            if prefix:
+                self.official_prefixes[full_name] = prefix
+
+        self.preset_flags_list = sorted(self.official_types.keys())
+        self.offsets_loaded = True
+
+        with self._lock:
+            for f in self.user_flags:
+                f['_status'] = None
+                official = self.official_types.get(f['name'])
+                if official and official != 'unknown':
+                    f['type'] = official
+                elif f.get('type') in (None, '', 'unknown'):
+                    f['type'] = (infer_type_from_name(f['name'])
+                                 or infer_type(str(f.get('value', '')))
+                                 or 'unknown')
+
+    def adopt_known_flags(self, flags_or_names: dict) -> int:
+        """Refresh the UI known-flags catalog after a live self-dump."""
+        known: dict[str, str] = {}
+        for key, val in (flags_or_names or {}).items():
+            if isinstance(val, dict):
+                full_name = val.get("full_name") or key
+                ftype = val.get("type") or "unknown"
+            else:
+                full_name = key
+                ftype = str(val or "unknown")
+            if isinstance(full_name, str) and full_name:
+                known[full_name] = ftype
+        if not known:
+            return 0
+        self._adopt_known_map(known)
+        return len(known)
+
     def load_offsets(self, force_cdn=False):
-        """Populate the UI known-flags list from Imtheo FFlags.hpp (or disk cache)."""
-        if self.offsets_loading: return
+        """Populate the UI known-flags list from local dump cache or bundled catalog."""
+        if self.offsets_loading:
+            return
         self.offsets_loading = True
 
         try:
-            from src.utils.helpers import get_flag_prefix
             from src.core import offset_loader
 
-            log("[*] Loading flag definitions (Imtheo)...", (100, 255, 255))
+            log("[*] Loading flag definitions (local dump / catalog)...", (100, 255, 255))
             known = offset_loader.load_known_flag_names()
+            self._adopt_known_map(known)
 
-            for full_name, ftype in known.items():
-                self.official_types[full_name] = ftype
-                prefix = get_flag_prefix(full_name)
-                if prefix:
-                    self.official_prefixes[full_name] = prefix
-
-            self.preset_flags_list = sorted(self.official_types.keys())
-            self.offsets_loaded = True
             if self.preset_flags_list:
-                log(f"[+] Loaded {len(self.preset_flags_list)} flags (Imtheo / cache).", (100, 255, 100))
+                log(f"[+] Loaded {len(self.preset_flags_list)} known flag names.", (100, 255, 100))
             else:
-                log("[!] No flag list from Imtheo or cache — UI search limited", (255, 200, 100))
-
-            # Re-sync existing user flags' types and clear stale unavailable markers.
-            # Only adopt the official type if it's a real type — never let an 'unknown'
-            # entry from the offset table overwrite the user's stored int/bool/float,
-            # because the FFlagList namespace block leaks bare (unprefixed) member names
-            # into official_types with type='unknown'.
-            from src.utils.helpers import infer_type_from_name, infer_type
-            with self._lock:
-                for f in self.user_flags:
-                    f['_status'] = None
-                    official = self.official_types.get(f['name'])
-                    if official and official != 'unknown':
-                        f['type'] = official
-                    elif f.get('type') in (None, '', 'unknown'):
-                        # Prefix-less dump → heal a stored 'unknown' type from the
-                        # name prefix (if any) or the value so it can be applied.
-                        f['type'] = (infer_type_from_name(f['name'])
-                                     or infer_type(str(f.get('value', '')))
-                                     or 'unknown')
+                log("[!] No local dump or catalog found — run Self-Dumper", (255, 200, 100))
 
         except Exception as e:
             log(f"[-] Failed to load local offsets: {e}", (255, 100, 100))

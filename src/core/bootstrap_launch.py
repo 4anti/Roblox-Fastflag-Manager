@@ -40,6 +40,12 @@ def write_startup_flags(guid=None):
         vdir = RobloxManager.version_dir_for_guid(guid)
         if not vdir:
             vdir = RobloxManager.get_roblox_version_dir()
+        if _is_untouched_third_party(vdir):
+            # Stock installs exist, so apply_fflags_json wrote only those and
+            # left this bootstrapper build alone: nothing here to verify.
+            log(f"[*] Launch build is a third-party install ({vdir}); "
+                "its settings are left to that bootstrapper", (100, 255, 255))
+            return True
         if flags_dict and not RobloxManager.clientapp_matches(vdir, flags_dict):
             log(f"[!] Startup flags missing in {vdir}",
                 (255, 200, 100))
@@ -53,7 +59,40 @@ def write_startup_flags(guid=None):
         return False
 
 
-def _ensure_startup_flags(guid):
+def _is_untouched_third_party(vdir):
+    """True when vdir sits outside stock Versions while stock builds exist,
+    i.e. apply_fflags_json wrote the stock builds and skipped this one."""
+    if not vdir:
+        return False
+    import os
+    from src.core.roblox_manager import RobloxManager
+    stock_root = RobloxManager.get_stock_versions_root()
+    if not stock_root or not RobloxManager.get_writable_version_dirs():
+        return False
+    root_abs = os.path.normcase(os.path.abspath(stock_root))
+    vdir_abs = os.path.normcase(os.path.abspath(vdir))
+    return not vdir_abs.startswith(root_abs + os.sep)
+
+
+def _notify_launch_blocked():
+    """The Play handler runs headless, so tell the user why nothing opened."""
+    try:
+        import ctypes
+        MB_ICONWARNING_TOPMOST = 0x30 | 0x40000
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            "FFM could not write your FastFlags into Roblox's "
+            "ClientAppSettings.json, so Roblox was not started.\n\n"
+            "Close Roblox if it is open, then try again. "
+            "Details are in the FFM log.",
+            "FFM - Roblox not started",
+            MB_ICONWARNING_TOPMOST,
+        )
+    except Exception:
+        pass
+
+
+def _ensure_startup_flags(guid, notify=True):
     """Write+verify, retry once. False means the caller must not launch."""
     if write_startup_flags(guid):
         return True
@@ -61,6 +100,8 @@ def _ensure_startup_flags(guid):
     if write_startup_flags(guid):
         return True
     log(f"[!] Startup flags missing in {guid} - not launching", (255, 120, 120))
+    if notify:
+        _notify_launch_blocked()
     return False
 
 
@@ -113,7 +154,12 @@ def launch_join(uri):
     afterwards so the bootstrapper's mods keep working on later launches.
     """
     from src.core.roblox_manager import RobloxManager
-    from src.core.version_changer import fixer, deployment, fastpath
+    from src.core.version_changer import (
+        channel as ch_mod,
+        deployment,
+        fastpath,
+        fixer,
+    )
 
     try:
         RobloxManager.mark_startup_write()
@@ -123,13 +169,15 @@ def launch_join(uri):
         rm = RobloxManager()
         installed = RobloxManager.get_roblox_version_string()
         target = installed
+        active_ch = ch_mod.get_configured_channel()
 
         # Fast path: build already confirmed latest -> write flags, launch, no network.
-        if fastpath.is_up_to_date(installed):
+        if active_ch == "production" and fastpath.is_up_to_date(installed):
             try:
                 log("[*] Fast join: build already up to date, launching...", (100, 255, 255))
                 _prune_stock_if_closed(installed)
-                if _ensure_startup_flags(installed):
+                # notify=False: a miss here falls through to the full path below.
+                if _ensure_startup_flags(installed, notify=False):
                     ok, _ = rm.launch_specific_version(installed, args=uri)
                     if ok:
                         return
@@ -137,24 +185,24 @@ def launch_join(uri):
                 log(f"[!] Fast join failed, falling back: {e}", (255, 200, 100))
 
         try:
-            # Sync to Roblox's LATEST production build (never downgrade). Live
-            # memory injection may still miss when the offset dump lags this
-            # build; the apply-flow guard skips memory writes in that window,
-            # falling back to JSON-only. See flag_manager.apply_flags_hybrid.
-            latest = deployment.get_latest_production_guid()
+            # Sync to Roblox's latest build for the configured channel (never downgrade).
+            latest = deployment.get_latest_channel_guid(active_ch)
             if latest:
                 if (not installed or installed == "unknown" or installed != latest):
                     root = RobloxManager.resolve_download_versions_root()
                     cache = RobloxManager.get_all_roblox_version_dirs() or []
                     if root:
-                        log(f"[*] Syncing Roblox to latest production build ({latest}) "
+                        log(f"[*] Syncing Roblox to latest {active_ch} build ({latest}) "
                             "before join...", (100, 255, 255))
                         result = fixer.run_upgrade(latest, root, cache)
                         if result.get("ok"):
                             target = latest
                 else:
                     target = latest
-                _prune_stock_if_closed(latest)
+                # Only prune once latest is what we launch; after a failed
+                # upgrade the installed build is still the one we need.
+                if target == latest:
+                    _prune_stock_if_closed(latest)
         except Exception as e:
             log(f"[!] Pre-join update skipped: {e}", (255, 200, 100))
 

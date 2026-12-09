@@ -15,22 +15,18 @@ from src.utils.logger import log
 
 # Primary: structured JSON. Fallback: legacy plain-text version endpoint.
 _CLIENT_VERSION_JSON = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer"
+_CLIENT_CHANNEL_JSON_TMPL = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer/channel/{channel}"
 _SETUP_VERSION_TEXT = "https://setup.rbxcdn.com/version"
 _RX_VERSION = re.compile(r"^version-[0-9a-fA-F]+$")
 _TIMEOUT = 10
 
-# Resolver cache. Roblox ships a new production build every few days at
-# most, so a positive result is safe to reuse for minutes. A NEGATIVE
-# result is also cached briefly so a CDN outage doesn't get hammered
-# once per second by the frontend status poll (`get_loading_status`).
-# The log line is rate-limited to at most once per cooldown so the
-# console doesn't fill with "x60/min" collapse counts during outages.
 _CACHE_TTL_OK = 300.0     # 5 min on success
 _CACHE_TTL_FAIL = 30.0    # 30 s on failure — back off, don't hammer
 _LOG_COOLDOWN = 60.0      # one warn per minute max
 
 _CACHE_LOCK = threading.Lock()
 _CACHE = {'guid': None, 'ts': 0.0, 'last_log_ts': 0.0}
+_CHANNEL_CACHE: dict[str, dict] = {}
 
 
 def _cache_reset():
@@ -39,6 +35,7 @@ def _cache_reset():
         _CACHE['guid'] = None
         _CACHE['ts'] = 0.0
         _CACHE['last_log_ts'] = 0.0
+        _CHANNEL_CACHE.clear()
 
 
 def _http_get_json(url: str) -> Optional[dict]:
@@ -110,5 +107,42 @@ def get_latest_production_guid() -> Optional[str]:
             should_log = True
     if should_log:
         log("[!] Could not resolve latest production Roblox version",
+            (255, 200, 100))
+    return guid
+
+
+def get_latest_channel_guid(channel_name: Optional[str] = None) -> Optional[str]:
+    """Return the latest build GUID for `channel_name` (or the configured channel).
+
+    Delegates to `get_latest_production_guid()` for the default 'production' channel.
+    """
+    from src.core.version_changer import channel as ch_mod
+
+    target = ch_mod.normalize_channel(channel_name or ch_mod.get_configured_channel())
+    if target == "production":
+        return get_latest_production_guid()
+
+    now = time.time()
+    with _CACHE_LOCK:
+        entry = _CHANNEL_CACHE.get(target)
+        if entry and entry['ts'] > 0.0:
+            ttl = _CACHE_TTL_OK if entry['guid'] else _CACHE_TTL_FAIL
+            if (now - entry['ts']) < ttl:
+                return entry['guid']
+
+    data = _http_get_json(_CLIENT_CHANNEL_JSON_TMPL.format(channel=target))
+    guid = _valid(data.get("clientVersionUpload")) if isinstance(data, dict) else None
+
+    should_log = False
+    with _CACHE_LOCK:
+        prev = _CHANNEL_CACHE.get(target, {'last_log_ts': 0.0})
+        last_log = prev.get('last_log_ts', 0.0)
+        if guid is None and (now - last_log) >= _LOG_COOLDOWN:
+            last_log = now
+            should_log = True
+        _CHANNEL_CACHE[target] = {'guid': guid, 'ts': now, 'last_log_ts': last_log}
+
+    if should_log:
+        log(f"[!] Could not resolve latest Roblox version for channel '{target}'",
             (255, 200, 100))
     return guid

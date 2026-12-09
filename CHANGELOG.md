@@ -5,6 +5,227 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.0] - 2026-12-09
+
+### Added
+
+- **Zero-click Automatic Startup Pipeline (Update → Extract):** Right when
+  FFM opens, it checks the configured Roblox deployment channel and local
+  offset cache:
+  - If Roblox is missing, FFM automatically downloads and installs it from
+    Roblox's official CDN, then runs Self-Dumper immediately to extract its
+    FastFlags.
+  - If the tracked channel has a newer Roblox build and Roblox is closed, FFM
+    updates Roblox first (notifying the user that it is installing the update
+    before extracting flags) and automatically runs Self-Dumper afterward.
+  - If Roblox is already running when an update is detected, FFM leaves your
+    active game untouched, extracts offsets from the running session if
+    needed, and waits for exit (or offers a one-click **Close Roblox &
+    Update** button).
+  - If Roblox is up to date but offsets for that build are missing or from a
+    different build, Self-Dumper extracts them automatically right away.
+- **Editor Live Startup Banner + Synchronized Checker Animation:** A compact
+  live status bar at the top of the Editor and the animated card under
+  **Settings → Advanced** stay synchronized in real time across channel check,
+  Roblox update, Self-Dumper extraction progress, and ready state.
+- **Roblox Channel Tracking** (**Settings → Advanced → Roblox Channel**):
+  Choose `production` (default), `zlive`, `znext`, `zcanary`, or any custom
+  channel. Switching channels pins Roblox's registry channel and immediately
+  triggers a channel update + FastFlag dump check.
+- **One-click Auto-Dump Now** (Dumper tab and **Settings → Advanced**):
+  Launches a hidden clean background Roblox session when Roblox is closed,
+  backs up `ClientAppSettings.json`, waits for full `FFlagList` initialization
+  with stability retries, captures offsets, types, and clean defaults, and
+  atomically terminates the temporary process + restores `ClientAppSettings.json`.
+  When Roblox is already open with active flags, prompts to either **Restart
+  Clean & Auto-Dump** cleanly or **Dump Live Session** in place.
+- **Self-Dumper Discovery Engine Improvements:** Multi-probe consensus
+  (`DEFAULT_PROBES` expanded to 8 probes), batched getter window reads,
+  descriptor buffer caching across type/vtable passes, and contiguous memory
+  region snapshots (`read_flag_values`) for fast live value extraction.
+- **Dumper tab** (always visible): Reports the active build, `Pointer` /
+  `ToFlag` / `ToValue` layout, resolved flag count, last refresh time, and
+  scan log, with **Auto-Dump Now**, **Launch Clean**, **Scan now**, export
+  buttons (`.hpp`, `.json`, `.txt`), **Capture values**, and **Dumps kept on
+  disk**. Technique inspired by `NtReadVirtualMemory/Roblox-FFlag-Dumper`.
+- **Refreshable probe list.** The local read locates the flag map by looking
+  for flags whose published values it knows. Eight are built in; if Roblox ever
+  retunes one, dropping a `probes.json` in the FFM data folder overrides them
+  without waiting for a new build.
+- **Export offsets** from the Dumper tab as `.hpp`, `.json` or `.txt`. The
+  `.hpp` matches the layout of the published dumps, so it drops straight into
+  the same tooling.
+- **Animated scan card** on the Dumper tab, in the same visual language as the
+  version checker: five stages that tick over, a live counter, and a rolling
+  list of the flag names and values being read. The numbers are real -- the
+  scan runs on a worker thread and publishes its own progress, which the UI
+  polls -- so the counter is the actual flag count, not a timer.
+- **A switch for capturing values**, replacing the separate button. Turn it on
+  and the scan reads every flag's value as part of the same run.
+- **Reading default values** gets what every flag
+  actually holds in the client: booleans as `True`/`False`, integers as
+  numbers, strings as text. On a test client that is all 14,858 flags in about
+  0.2 seconds. Launch through `Open Roblox` first and those are the values
+  Roblox ships. The results are saved to `flag_defaults.json` in the FFM
+  folder, and exports then carry them: real values in `.json`, trailing
+  comments in `.txt` and `.hpp` so the header still compiles. It is a separate
+  button because it costs one extra read per flag.
+- **Flag types and prefixes recovered from the client.** Roblox stores a flag's
+  name without its prefix, so a memory dump has no idea whether something is a
+  bool, an int or a string -- which is why early builds reported every value as
+  a raw integer. FFM now reads a tag out of the flag's descriptor that gives
+  both the kind (Flag/Int/String/Log) and the scope (static/dynamic/sync), and
+  rebuilds the published name from it. Exported names now look like
+  `DFIntSomeFlag` instead of `SomeFlag`. The tag's position is searched rather
+  than hardcoded, so a future Roblox change leaves flags untyped rather than
+  silently mistyped.
+- **Revert to Default** (right-click a flag) shows the value it would write,
+  in grey, next to the menu item -- so the default is visible without
+  reverting. Hovering says where it came from: captured when you first applied
+  the flag, read out of your own Roblox by the Dumper, or guessed from the
+  name. Previously named "Revert to Original".
+- **Type tags in the flag list.** Every flag in the left-hand list now shows
+  its type next to the name once a local dump has run. Download sources leave
+  it blank on purpose: Roblox stores names without their prefix, so a web dump
+  genuinely cannot say what a flag is.
+- **Dumps to keep on disk** (Dumper tab) replaces the old Pointer Versions
+  setting. A dump is around 2.9 MB; the default of 1 means a new dump replaces
+  the old one. Raising it keeps older Roblox builds beside it, which is what
+  lets FFM fall back to a matching dump on a slower Roblox channel.
+
+### Changed
+
+- **Pure Self-Dumper architecture:** Removed all external third-party offset
+  APIs, mirrors, HTTP/curl offset fetchers, and related "offset server" UI
+  states. `FFlags_baseline.hpp` is now used strictly as an offline catalog of
+  searchable flag names and types before the user's first local dump exists
+  (never as live memory addresses).
+- **Always-on discovery & defaults capture:** Removed the redundant
+  Self-Dumper toggles from **Settings → Advanced**; local discovery and
+  automatic startup self-healing are always active, while only **Also read
+  every flag's value** and **Dumps kept on disk** remain configurable on the
+  **Dumper** tab.
+- **Advanced check animation rewritten:** Replaced external API health/feed
+  steps with local Roblox detection, `ClientSettings` check, local dump
+  cache status, build parity check, dumped flag/type counts, and Roblox
+  channel update status.
+
+### Fixed
+
+- **Roblox Studio is no longer removed.** Roblox installs Studio as a
+  `version-...` folder inside the same `%LOCALAPPDATA%\Roblox\Versions` tree as
+  the player, and FFM's leftover-build cleanup deleted every folder that was not
+  the current production player — Studio included. It now removes only folders it
+  can positively identify as a player build, so Studio, a half-removed folder, or
+  any future Roblox app is left alone. This ran silently on FFM startup and again
+  every five minutes, as well as on Launch, Play and Fix Roblox, which is why
+  reinstalling Studio did not stick.
+- **Cleanup waits for Studio to close.** The check that skipped the cleanup while
+  Roblox was open only looked for the player, so it could delete inside a tree
+  Studio was reading from and leave a part-removed build behind. It now skips
+  while either the player or Studio is running, and the check happens at the
+  moment of deletion — the download path previously had no check at all.
+
+  **If Studio is already broken:** close FFM first (it would otherwise clean up
+  again within five minutes), delete any leftover `version-...` folder in
+  `%LOCALAPPDATA%\Roblox\Versions` that still contains `RobloxStudioBeta.exe`,
+  then run `RobloxStudioInstaller.exe` from that same folder. Installing Studio
+  again from create.roblox.com works too. Either way the installer rewrites the
+  Studio shortcuts and web-launch handler against the new folder.
+- **Pointer Versions toggle reset on every launch.** The setting was saved
+  correctly but was not sent back to the UI, so the checkbox always reopened
+  unchecked.
+- **One unreadable flag no longer throws away the whole scan.** The client
+  keeps editing its flag list while FFM reads it, and a single entry that could
+  not be read was aborting the entire dump. Chain checks stay strict and the
+  pass is retried, but one bad entry now costs one flag.
+- **"Scan now" no longer reports downloaded offsets as a local read.** A failed
+  read falls through to the download chain, which still returns flags; those
+  were being counted as if they had come from the client.
+- **Reverting used a guess instead of the real default.** The value written
+  came from the flag's name prefix (`false` for a bool, `0` for an int), which
+  is wrong for every flag Roblox ships with a different value. It now prefers
+  what was captured when the flag was first applied, then what the Dumper read
+  out of the client, and only guesses as a last resort. All three callers share
+  one resolver, so the value shown in the menu cannot disagree with the value
+  written.
+- **Revert to Default did nothing on a string flag.** Applying a string flag
+  already writes it into the running client, but reverting one was refused
+  before it was even attempted, so the two disagreed about the same flag
+  through the same writer. Strings now revert wherever they apply: a default
+  of 15 bytes or less goes straight into memory, and a longer one is refused
+  by the writer itself and restored at the next launch, with a message that
+  says so instead of blaming a locked memory page. An empty string is treated
+  as the real default it usually is rather than as a missing one, and a
+  reverted string is read back and verified like every other type.
+- **Flag types are recovered from the descriptor when the tag moves.** A
+  Roblox build relocated the packed type tag, so the scan found nothing, every
+  flag came back untyped, and because a value cannot be read without its type
+  that meant 3 default values out of 15116. The descriptor's vtable still
+  separates the types cleanly on that build -- a bool descriptor, an int
+  descriptor and a string descriptor are different C++ classes -- so FFM now
+  groups flags by it and labels each group from the flags whose type it
+  already knows. Measured on the affected build: 14979 of 15116 flags typed,
+  with no group mixing two types. A group whose known flags disagree, or that
+  has none, is left untyped and named in the scan log rather than guessed.
+  The tag is still tried first, because it also carries the scope that rebuilds
+  the published prefix.
+- **Captured default values were corrupted.** Every bool, float and string
+  came back as a raw 4-byte integer, so bools collapsed to 0/1, floats became
+  their bit pattern and a URL flag read as a number like `37358128`. Reverting
+  a flag to its default then wrote that nonsense. The cause was a fallback that
+  read four bytes at the address whenever the flag's type was unknown -- which
+  is every flag, when the loaded offsets came from a download source instead of
+  a local dump, because the download sources carry no types. FFM now reads a
+  value only when the type came off the descriptor, and says so plainly instead
+  of guessing. Values stored by an earlier build are discarded on upgrade: they
+  were recorded without types and cannot be repaired, so they are re-read from
+  the client on the next scan.
+- **The scan card snapped into its finished state.** A scan that completed
+  between two polls jumped straight to the result with no animation at all. The
+  stages now close one at a time, a light sweeps the card, and the result slides
+  in behind the running view.
+- **The Dumper's card was too dim to read** and looked like the version
+  checker. Its text sits a step brighter, and it now wears a travelling colour
+  ring -- green through cyan to indigo, fast while scanning, tinted to the
+  outcome when it settles -- so it is never mistaken for the version check,
+  which keeps its plain static border.
+- **Rescanning a build could leave two dumps of it on disk.** With more than one
+  dump kept, scanning build A, then B, then A again left the old A sitting in a
+  history slot beside the fresh one. A rescan now replaces that build's dump and
+  the remaining slots close up behind it.
+- **The Dumper's Open Roblox applied your flags**, which made "default" values
+  meaningless -- it was reading FFM's own writes back. It now clears
+  `ClientAppSettings.json`, launches with nothing patched, marks the process so
+  auto-apply skips it, and pauses the watchdog (which re-enforces on a timer and
+  does not check Auto Apply, so it would otherwise have undone all of the
+  above). Enforcement resumes once the values have been read. Marking the process
+  turned out not to be enough on its own: Roblox re-launches itself on some
+  startups, so the process FFM claimed was not always the one it later saw, and
+  that second process got flags written into it. A clean read now blocks every
+  write for the whole launch regardless of process, and ends when Roblox closes
+  so enforcement cannot stay paused after a launch you never scanned.
+- **A flag's configured type was hidden in the list.** The lookup treated the
+  literal string `unknown` as a real answer, so it short-circuited the
+  fallbacks and showed no type even when FFM knew one.
+- **`.hpp` export did nothing.** pywebview validates a file-dialog filter
+  description against word characters only, so the `C++` in the filter name
+  raised before the dialog could open. `.json` and `.txt` were unaffected.
+- **The credits popup returns after an update.** "Don't show again" was
+  permanent; it now applies to the version it was dismissed on.
+
+### Removed
+
+- **External offset APIs & mirrors:** Removed third-party offset feeds
+  (`imtheo.lol`, `souloveryall`, `workers.dev`, `Roblox-Offsets-ALL`),
+  external latest-build lookups, and HTTP/curl offset fetching; FFM now builds
+  offsets strictly from your local Roblox client.
+- **Settings → Advanced Self-Dumper toggles:** Replaced manual
+  enable/auto-dump switches with the automatic startup Update → Extract
+  pipeline.
+- **Pointer Versions.** Its job is now done by "Dumps to keep on disk", which
+  is one setting instead of two and defaults to using less disk.
+
 ## [4.2.0] - 2026-08-26
 
 ### Added

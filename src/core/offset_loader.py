@@ -1,20 +1,15 @@
-"""Centralized FFlag offset loader with multi-source fallback chain.
+"""Centralized FFlag offset loader for FFM's local self-dumper.
 
-Sources tried in order (first valid wins). Each network URL is attempted
-via Python requests first, then via system curl.exe (bypasses AV SSL
-interception):
-  1. dev.imtheo.lol      (preferred — latest dumper)
-  2. offsets.imtheo.lol  (stable mirror — same format/content as dev)
-  3. offsets.ntgetwritewatch.workers.dev (alt mirror — Format B)
-  4. GitHub mirror (data/FFlags.hpp)
-  5. Disk cache (~/.FFlagManager/offsets_cache.json)
-  6. Bundled baseline shipped with the .exe
+Sources tried in order (first matching build wins):
+  0. In-process session cache (same Roblox base address).
+  1. Disk cache matching the running build (~/.FFlagManager/offsets_cache.json).
+  2. Pointer-history cache slots (offsets_cache_v*.json) matching the running build.
+  3. Live local discovery, read straight out of the attached Roblox client's
+     memory via ``offset_discovery``.
 
-Defensive parsing: treat remote body as untrusted (size cap, regex, RVA ranges,
-ASCII names). A body is only treated as "valid" if it parses to at least
-MIN_VALID_FLAGS entries AND has a FFlagList.Pointer struct offset — this
-prevents AV captive portals and proxy error pages (which return 200 OK HTML)
-from poisoning the disk cache.
+The bundled ``FFlags_baseline.hpp`` is used strictly as an offline catalog of
+known flag names and types for UI search before the first local dump completes;
+stale baseline RVAs are never returned for live memory access.
 """
 
 from __future__ import annotations
@@ -31,8 +26,9 @@ from src.utils.helpers import clean_flag_name, infer_type_from_name
 from src.utils.paths import user_data_dir
 from src.core import offset_sources
 from src.core.offset_sources import (
-    PRIMARY_NETWORK_SOURCES,
+    SRC_LIVE_DISCOVERY,
     SRC_DISK_CACHE,
+    SRC_OLDER_DUMP,
     SRC_BUNDLED,
 )
 
@@ -46,27 +42,32 @@ _LEGACY_CACHE_PATH = os.path.join(_REPO_ROOT, "offsets_cache.json")
 # Pointer-history rollover: keep the previous N offsets_cache files so users
 # on an older Roblox build can fall back to a matching pointer set.
 _HISTORY_MAX = 10  # absolute upper bound; user setting is clamped to this
+DUMP_KEEP_DEFAULT = 1  # a dump is ~2.9 MB, so extra copies are not free
 _HISTORY_PREFIX = "offsets_cache_v"
 
 def _history_path(idx: int) -> str:
     return os.path.join(user_data_dir(), f"{_HISTORY_PREFIX}{idx}.json")
 
-def _pointer_history_settings() -> tuple[bool, int]:
-    """Return (enabled, count). Defaults to (False, 3) when Config is unavailable."""
+def _dump_keep() -> int:
+    """How many offset dumps to keep on disk, counting the current one.
+
+    # Wait/retention cap for older build pointer caches.
+    1 (the default) means a new dump replaces the previous one, which is the
+    whole storage cost. Higher values keep older builds beside it so a user
+    on a slower Roblox channel can reuse a prior local dump without re-scanning.
+    """
     try:
         from src.utils.config import Config
-        s = Config.load_settings()
-        enabled = bool(s.get("pointer_history_enabled", False))
-        count = int(s.get("pointer_history_count", 3))
-        count = max(1, min(count, _HISTORY_MAX))
-        return enabled, count
+        count = int(Config.load_settings().get("offset_dump_keep",
+                                               DUMP_KEEP_DEFAULT))
+        return max(1, min(count, _HISTORY_MAX))
     except Exception:
-        return False, 3
+        return DUMP_KEEP_DEFAULT
 
 
 # ───────────────────────── safety constants ─────────────────────────
 
-IMTHEO_MAX_BYTES = 5 * 1024 * 1024
+HPP_MAX_BYTES = 5 * 1024 * 1024
 
 RVA_MIN = 0x100000
 RVA_MAX = 0x10000000
@@ -74,23 +75,20 @@ RVA_MAX = 0x10000000
 STRUCT_OFF_MIN = 0x100000
 STRUCT_OFF_MAX = 0x10000000
 
-# Captive-portal / error-page guard. A real FFlags.hpp has thousands of entries;
-# anything less than this threshold is almost certainly a bad fetch.
+# Baseline sanity guard: a valid FFlags header has thousands of entries.
 MIN_VALID_FLAGS = 500
 
-# Matches BOTH formats — the `inline\s+constexpr\s+` prefix is optional so this
-# captures the imtheo `inline constexpr uintptr_t NAME = 0x...` lines AND the
-# workers.dev mirror's `uintptr_t NAME = 0x...` lines.
+# Matches BOTH C++ offset header layouts: optional `inline constexpr ` before `uintptr_t NAME = 0x...`.
 _RX_UINTPTR = re.compile(
     rb'(?:inline\s+constexpr\s+)?uintptr_t\s+([A-Za-z_][A-Za-z0-9_]{0,127})\s*=\s*0x([0-9a-fA-F]{1,8})'
 )
 
-# Format A (imtheo / dev.imtheo): nested `namespace FFlagList { ... }` block.
+# Format A: nested `namespace FFlagList { ... }` block.
 _RX_FFLAGLIST_NAMESPACE = re.compile(
     rb'namespace\s+FFlagList\s*\{([\s\S]{0,65536}?)\}', re.MULTILINE
 )
 
-# Format B (workers.dev): `namespace FFlagOffsets { uintptr_t FFlagList = ...; uintptr_t ValueGetSet = ...; uintptr_t FlagToValue = ...; }`
+# Format B: `namespace FFlagOffsets { uintptr_t FFlagList = ...; uintptr_t ValueGetSet = ...; uintptr_t FlagToValue = ...; }`
 # We capture the FFlagOffsets body to find the three sibling vars.
 _RX_FFLAGOFFSETS_NAMESPACE = re.compile(
     rb'namespace\s+FFlagOffsets\s*\{([\s\S]{0,65536}?)\}', re.MULTILINE
@@ -103,8 +101,7 @@ _STRUCT_ALIASES = {
     "FlagToValue": "ToValue",      # Format A calls it ToValue
 }
 
-# Format A only: embedded ClientVersion string + header `Roblox Version:` line.
-# Format B (workers.dev) has neither — version returns None for those sources.
+# Embedded ClientVersion string + header `Roblox Version:` line when present.
 _RX_CLIENT_VERSION = re.compile(rb'ClientVersion\s*=\s*"([^"]+)"')
 _RX_HEADER_VERSION = re.compile(rb'Roblox Version\s*:\s*(version-[0-9a-fA-F]+)')
 
@@ -137,30 +134,161 @@ def last_source_build() -> Optional[str]:
     return _last_source_build
 
 
+def session_layout() -> dict:
+    """Snapshot of the offset layout currently in use, for the status panel.
+
+    `generated_at` comes from the disk cache, which is written on every fresh
+    load, so for a local scan it is the time of that scan.
+    """
+    structs = (_session_cache or {}).get("structs") or {}
+    flags = (_session_cache or {}).get("flags") or {}
+    generated_at = 0
+    try:
+        with open(CACHE_PATH, "r", encoding="utf-8") as f:
+            generated_at = int(json.load(f).get("generated_at") or 0)
+    except Exception:
+        pass
+    return {
+        "pointer": int(structs.get("Pointer") or 0),
+        "to_flag": int(structs.get("ToFlag") or 0),
+        "to_value": int(structs.get("ToValue") or 0),
+        "flag_count": len(flags),
+        "generated_at": generated_at,
+    }
+
+
+def cached_status() -> dict:
+    """Return metadata from ``offsets_cache.json`` without resolving RVAs."""
+    _migrate_legacy_cache_if_needed()
+    out = {
+        "exists": False,
+        "build_version": None,
+        "source": None,
+        "flag_count": 0,
+        "generated_at": 0,
+    }
+    if not os.path.isfile(CACHE_PATH):
+        return out
+    try:
+        with open(CACHE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        out["exists"] = True
+        bv = data.get("source_build_version") or data.get("build_version") or None
+        out["build_version"] = bv if isinstance(bv, str) and bv else None
+        src = data.get("source") or None
+        out["source"] = src if isinstance(src, str) and src else None
+        out["flag_count"] = len(data.get("flags") or {})
+        out["generated_at"] = int(data.get("generated_at") or 0)
+    except Exception:
+        pass
+    return out
+
+
+def adopt_discovery(flags: dict, structs: dict, base_addr: int,
+                    build_version: str) -> None:
+    """Publish a scan's result as the offsets in use, and persist it.
+
+    The Dumper runs its scan on a worker thread so the UI can animate real
+    counts; this is how that result re-enters the normal path instead of
+    living off to one side.
+    """
+    global _session_cache, _last_source_id, _last_source_build, _last_baseline_stale
+    _session_cache = {"base_addr": base_addr, "flags": flags, "structs": structs}
+    _last_source_id = SRC_LIVE_DISCOVERY
+    _last_source_build = build_version or None
+    _last_baseline_stale = False
+    _write_disk_cache(flags, structs, build_version, base_addr,
+                      source_build_version=build_version)
+
+
+def session_flags() -> dict:
+    """The live flag dict for the loaded offsets, or {}. Mutable on purpose:
+    the value read fills each entry in place."""
+    return (_session_cache or {}).get("flags") or {}
+
+
+EXPORT_FORMATS = ("hpp", "json", "txt")
+
+
+def export_offsets(fmt: str = "hpp") -> Optional[str]:
+    """Render the offsets currently in use as text, or None when nothing is
+    loaded. Mirrors the shape of the published dumps so the output drops into
+    the same tooling."""
+    if fmt not in EXPORT_FORMATS:
+        return None
+    cache = _session_cache or {}
+    flags = cache.get("flags") or {}
+    structs = cache.get("structs") or {}
+    base_addr = cache.get("base_addr") or 0
+    if not flags:
+        return None
+
+    rows = sorted(
+        ((info.get("full_name") or clean), info["abs_addr"] - base_addr,
+         info.get("value"), info.get("type", "unknown"))
+        for clean, info in flags.items()
+    )
+    valued = sum(1 for r in rows if r[2] is not None)
+    build = _last_source_build or "unknown"
+    source = _last_source_id or "unknown"
+    note = (f"Values read from the client: {valued} of {len(rows)}" if valued
+            else "Values not read (use Read values on the Dumper tab)")
+
+    if fmt == "json":
+        return json.dumps({
+            "build_version": build,
+            "source": source,
+            "generated_at": int(time.time()),
+            "values_read": valued,
+            "struct_offsets": {k: f"0x{v:x}" for k, v in structs.items()},
+            "flags": {
+                name: ({"rva": f"0x{rva:x}", "type": ftype, "value": value}
+                       if value is not None else
+                       {"rva": f"0x{rva:x}", "type": ftype})
+                for name, rva, value, ftype in rows
+            },
+        }, indent=2)
+
+    if fmt == "txt":
+        head = [f"# Roblox Version: {build}", f"# Source: {source}",
+                f"# {note}", ""]
+        head += [f"{k} = 0x{v:x}" for k, v in structs.items()]
+        head.append("")
+        for name, rva, value, _ftype in rows:
+            line = f"{name} = 0x{rva:x}"
+            if value is not None:
+                line += f"    # = {value!r}"
+            head.append(line)
+        return "\n".join(head) + "\n"
+
+    lines = [
+        "#pragma once",
+        "#include <cstdint>",
+        "",
+        f"// Roblox Version: {build}",
+        f"// Source: {source}",
+        f"// {note}",
+        "",
+        "namespace FFlagOffsets {",
+        "    namespace FFlagList {",
+    ]
+    lines += [f"        inline constexpr uintptr_t {k} = 0x{v:x};"
+              for k, v in structs.items()]
+    lines += ["    }", ""]
+    for name, rva, value, _ftype in rows:
+        line = f"    inline constexpr uintptr_t {name} = 0x{rva:x};"
+        if value is not None:
+            # A trailing comment keeps the header compilable while still
+            # carrying what the flag held.
+            line += f"  // {value!r}"
+        lines.append(line)
+    lines += ["}", ""]
+    return "\n".join(lines)
+
+
 def is_baseline_stale() -> bool:
-    """True if the last load came from the bundled baseline AND the embedded
-    build version did not match the running Roblox build version.
-    """
-    return _last_baseline_stale
-
-
-def fetch_latest_build() -> Optional[str]:
-    """Probe the NETWORK offset sources only and return the build version
-    (version-xxxx) the upstream dump currently targets, or None if every
-    network source fails or none embed a version.
-
-    Used by the 'Fix Roblox' offsets-first step to learn whether the upstream
-    dumper has caught up to the user's installed Roblox build. Does not need a
-    process base and does not mutate the loaded offset cache.
-    """
-    for _sid, fetch in _iter_network_sources():
-        body = fetch()
-        if not body:
-            continue
-        version = _extract_imtheo_client_version(body)
-        if version:
-            return version
-    return None
+    """True when known flag names currently rely on the offline bundled baseline."""
+    return _last_baseline_stale or _last_source_id == SRC_BUNDLED
 
 
 # ───────────────────────── parse ─────────────────────────
@@ -221,8 +349,8 @@ def _extract_struct_offsets(body: bytes) -> tuple[dict, bytes]:
     return struct_offsets, stripped
 
 
-def _parse_imtheo(body: bytes, base_addr: int) -> tuple[dict, dict]:
-    """Parse FFlags.hpp body into (flag_offsets, struct_offsets). Format-agnostic."""
+def _parse_hpp(body: bytes, base_addr: int) -> tuple[dict, dict]:
+    """Parse FFlags.hpp body into (flag_offsets, struct_offsets)."""
     struct_offsets, stripped = _extract_struct_offsets(body)
     flag_offsets: dict = {}
 
@@ -246,7 +374,7 @@ def _parse_imtheo(body: bytes, base_addr: int) -> tuple[dict, dict]:
             "abs_addr": base_addr + rva,
             "full_name": ident,
             "type": infer_type_from_name(ident) or "unknown",
-            "source": "imtheo",
+            "source": SRC_LIVE_DISCOVERY,
         }
 
     if rejected_range:
@@ -254,10 +382,8 @@ def _parse_imtheo(body: bytes, base_addr: int) -> tuple[dict, dict]:
     return flag_offsets, struct_offsets
 
 
-def _parse_imtheo_known_names_only(body: bytes) -> dict[str, str]:
-    """Build {stripped_identifier: type} for UI without a process base.
-    Format-agnostic (strips struct region for either Format A or B).
-    """
+def _parse_hpp_known_names_only(body: bytes) -> dict[str, str]:
+    """Build {stripped_identifier: type} for UI without a process base."""
     _, stripped = _extract_struct_offsets(body)
     out: dict[str, str] = {}
     for nm_b, hx_b in _RX_UINTPTR.findall(stripped):
@@ -275,7 +401,7 @@ def _parse_imtheo_known_names_only(body: bytes) -> dict[str, str]:
     return out
 
 
-def _extract_imtheo_client_version(body: bytes) -> Optional[str]:
+def _extract_client_version(body: bytes) -> Optional[str]:
     m = _RX_CLIENT_VERSION.search(body)
     if m:
         try:
@@ -292,115 +418,75 @@ def _extract_imtheo_client_version(body: bytes) -> Optional[str]:
 
 
 def _validate_parsed(flags: dict, structs: dict) -> bool:
-    """Reject empty/HTML/captive-portal responses before they poison the cache."""
+    """Reject empty or incomplete discovery/cache payloads."""
     return len(flags) >= MIN_VALID_FLAGS and bool(structs.get("Pointer"))
+
+
+# ───────────────────────── local discovery ─────────────────────────
+
+
+def _discovery_enabled() -> bool:
+    """Mirrors _dump_keep: tolerate a missing Config."""
+    try:
+        from src.utils.config import Config
+        return bool(Config.load_settings().get("offset_discovery_enabled", True))
+    except Exception:
+        return True
+
+
+def _run_live_discovery(reader, base_addr: int) -> tuple[dict, dict]:
+    """Scan the attached client for its own offsets. ({}, {}) on any failure —
+    the caller falls through to the network chain."""
+    if reader is None:
+        return {}, {}
+    try:
+        from src.core.roblox_manager import _mem_lock
+        from src.core import offset_discovery
+        module_size = int(getattr(reader, "module_size", 0) or 0)
+        with _mem_lock:
+            return offset_discovery.discover_offsets(reader, base_addr, module_size)
+    except Exception as e:
+        log(f"[discovery] local scan error: {type(e).__name__}", (255, 200, 100))
+        return {}, {}
 
 
 # ───────────────────────── source chain ─────────────────────────
 
-def _try_source(
-    source_id: str,
-    body: Optional[bytes],
-    base_addr: int,
-    build_version: str,
-) -> Optional[tuple[dict, dict, Optional[str]]]:
-    """Parse a fetched body and return (flags, structs, source_build) if valid."""
-    if not body:
-        return None
-    flags, structs = _parse_imtheo(body, base_addr)
-    if not _validate_parsed(flags, structs):
-        log(f"[!] {source_id}: parsed {len(flags)} flags (need >={MIN_VALID_FLAGS}) - rejected", (255, 200, 100))
-        return None
-    source_build = _extract_imtheo_client_version(body)
-    if build_version and source_build and source_build != build_version:
-        log(
-            f"[!] VERSION MISMATCH ({source_id}): running '{build_version}' but source is '{source_build}'. "
-            f"Memory applies may fail or crash.",
-            (255, 120, 120),
-        )
-    return flags, structs, source_build
 
+def _load_chain(base_addr: int, build_version: str, reader=None,
+                force_discovery: bool = False) -> tuple[dict, dict, Optional[str], str, bool]:
+    """Resolve offsets purely from local dumps and live memory discovery.
 
-def _iter_network_sources():
-    """Yield (source_id, fetch_callable) for each (URL, transport) pair.
-    Tries requests, then curl, per URL — moving on to the next URL only after
-    both transports fail.
+    Returns (flags, structs, source_build, source_id, baseline_stale).
+    Never calls external offset APIs and never serves stale baseline RVAs.
     """
-    for sid_req, sid_curl, url in PRIMARY_NETWORK_SOURCES:
-        yield sid_req, (lambda u=url: offset_sources.fetch_via_requests(u))
-        yield sid_curl, (lambda u=url: offset_sources.fetch_via_curl(u))
+    if force_discovery:
+        d_flags, d_structs = _run_live_discovery(reader, base_addr)
+        if _validate_parsed(d_flags, d_structs):
+            return d_flags, d_structs, (build_version or None), SRC_LIVE_DISCOVERY, False
+        return {}, {}, None, "", False
 
+    # 1. Warm path: disk cache already matches the running build.
+    c_flags, c_structs, c_build = _load_from_disk_cache(base_addr, build_version)
+    # An unknown running build cannot prove the cache belongs to it, and
+    # wrong-build RVAs would write into the wrong memory: rescan instead.
+    if c_flags and c_structs.get("Pointer"):
+        if build_version and c_build == build_version:
+            return c_flags, c_structs, c_build, SRC_DISK_CACHE, False
 
-def _load_chain(base_addr: int, build_version: str) -> tuple[dict, dict, Optional[str], str, bool]:
-    """Iterate the source chain. Returns (flags, structs, source_build, source_id, baseline_stale)."""
+    # 2. Pointer history rollover: check retained dumps for this build.
+    if build_version:
+        hist_flags, hist_structs, hist_build = _load_from_history(base_addr, build_version)
+        if hist_flags and hist_structs.get("Pointer"):
+            return hist_flags, hist_structs, hist_build, SRC_OLDER_DUMP, False
 
-    for sid, fetch in _iter_network_sources():
-        body = fetch()
-        if not body:
-            continue
-        log(f"[+] {sid}: {len(body)} bytes received", (100, 255, 100))
-        result = _try_source(sid, body, base_addr, build_version)
-        if result is not None:
-            flags, structs, source_build = result
-            # If the network returned pointers for a DIFFERENT Roblox build than
-            # what the user is running, the user may be on a slower update
-            # channel. Try the pointer-history slots for an exact build match.
-            if (build_version and source_build and source_build != build_version
-                    and structs.get("Pointer")):
-                hist_flags, hist_structs, hist_build = _load_from_history(base_addr, build_version)
-                if hist_flags and hist_structs.get("Pointer"):
-                    log(
-                        f"[+] Network returned pointers for '{source_build}' but you're on "
-                        f"'{build_version}'; using pointer-history slot (build '{hist_build}').",
-                        (150, 200, 255),
-                    )
-                    return hist_flags, hist_structs, hist_build, "pointer_history", False
-            return flags, structs, source_build, sid, False
-
-    # Disk cache fallback
-    flags, structs, cache_source_build = _load_from_disk_cache(base_addr, build_version)
-    if flags and structs.get("Pointer"):
-        # Same rescue logic if the disk cache is from a different build.
-        if (build_version and cache_source_build and cache_source_build != build_version):
-            hist_flags, hist_structs, hist_build = _load_from_history(base_addr, build_version)
-            if hist_flags and hist_structs.get("Pointer"):
-                log(
-                    f"[+] Disk cache is for build '{cache_source_build}'; using pointer-history "
-                    f"slot (build '{hist_build}') instead.",
-                    (150, 200, 255),
-                )
-                return hist_flags, hist_structs, hist_build, "pointer_history", False
-        return flags, structs, cache_source_build, SRC_DISK_CACHE, False
-
-    # Bundled baseline (last resort)
-    body = offset_sources.read_bundled_baseline()
-    if body:
-        log(f"[+] {SRC_BUNDLED}: {len(body)} bytes read", (100, 255, 100))
-        result = _try_source(SRC_BUNDLED, body, base_addr, build_version)
-        if result is not None:
-            flags, structs, source_build = result
-            stale = bool(build_version) and bool(source_build) and source_build != build_version
-            if stale:
-                log(
-                    f"[!] Bundled baseline build '{source_build}' differs from running '{build_version}'. "
-                    f"Please update FFM for offsets matching the current Roblox build.",
-                    (255, 120, 120),
-                )
-            return flags, structs, source_build, SRC_BUNDLED, stale
+    # 3. Live local discovery directly from the running Roblox client.
+    if _discovery_enabled() and reader is not None:
+        d_flags, d_structs = _run_live_discovery(reader, base_addr)
+        if _validate_parsed(d_flags, d_structs):
+            return d_flags, d_structs, (build_version or None), SRC_LIVE_DISCOVERY, False
 
     return {}, {}, None, "", False
-
-
-def _fetch_body_via_chain() -> tuple[Optional[bytes], str]:
-    """Body-only chain for `load_known_flag_names` (no process base required)."""
-    for sid, fetch in _iter_network_sources():
-        body = fetch()
-        if body:
-            return body, sid
-    body = offset_sources.read_bundled_baseline()
-    if body:
-        return body, SRC_BUNDLED
-    return None, ""
 
 
 # ───────────────────────── disk cache I/O ─────────────────────────
@@ -418,14 +504,57 @@ def _migrate_legacy_cache_if_needed() -> None:
         log(f"[!] Cache migration failed: {type(e).__name__}", (255, 200, 100))
 
 
+def _history_build(path: str) -> str:
+    """The Roblox build a history slot was dumped from, or "" if unreadable."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return ""
+    return data.get("source_build_version") or data.get("build_version") or ""
+
+
+def _drop_history_for_build(build: str, count: int) -> None:
+    """Delete history slots dumped from `build`, then close the gaps so the
+    slots stay contiguous (v1 is always the newest kept dump)."""
+    if not build:
+        return
+    kept = []
+    for i in range(1, count):
+        path = _history_path(i)
+        if not os.path.isfile(path):
+            continue
+        if _history_build(path) == build:
+            try:
+                os.remove(path)
+                log(f"[+] Replaced the older dump for build {build}", (150, 200, 255))
+            except OSError:
+                kept.append(path)
+            continue
+        kept.append(path)
+    # Re-pack: whatever survived moves down into v1..vN with no holes.
+    for new_i, path in enumerate(kept, start=1):
+        dst = _history_path(new_i)
+        if os.path.abspath(path) != os.path.abspath(dst):
+            try:
+                os.replace(path, dst)
+            except OSError:
+                pass
+
+
 def _rotate_history_if_needed(new_source_build: str) -> None:
     """Before overwriting CACHE_PATH, if the existing cache is from a DIFFERENT
-    Roblox build AND pointer_history is enabled, rotate it into the history slot
-    so users on an older build can still find a matching pointer set.
+    Roblox build AND more than one dump is being kept, rotate it into an older
+    slot so users on an older build can still find a matching pointer set.
     """
-    enabled, count = _pointer_history_settings()
-    if not enabled:
+    count = _dump_keep()
+    if count <= 1:
         return
+    # A rescan replaces, never duplicates: a history slot holding the build we
+    # are about to write is stale the moment the new dump lands, so drop it
+    # first. Without this, scanning A, then B, then A again leaves the old A in
+    # a history slot beside the fresh one.
+    _drop_history_for_build(new_source_build, count)
     if not os.path.isfile(CACHE_PATH):
         return
     try:
@@ -439,11 +568,11 @@ def _rotate_history_if_needed(new_source_build: str) -> None:
     # Shift _v1 -> _v2, _v2 -> _v3, ..., drop anything past `count`.
     try:
         # Delete the oldest slot first if it exists
-        oldest = _history_path(count)
+        oldest = _history_path(count - 1)
         if os.path.isfile(oldest):
             os.remove(oldest)
         # Now shift each backwards
-        for i in range(count - 1, 0, -1):
+        for i in range(count - 2, 0, -1):
             src = _history_path(i)
             dst = _history_path(i + 1)
             if os.path.isfile(src):
@@ -470,11 +599,11 @@ def _write_disk_cache(merged_flags: dict, struct_offsets: dict, build_version: s
                 "rva": f"0x{rva:X}",
                 "full_name": info["full_name"],
                 "type": info["type"],
-                "source": info.get("source", "imtheo"),
+                "source": info.get("source", SRC_LIVE_DISCOVERY),
             }
         cache = {
             "schema_version": 1,
-            "source": "imtheo_only",
+            "source": SRC_LIVE_DISCOVERY,
             "build_version": build_version,
             "source_build_version": source_build_version or "",
             "generated_at": int(time.time()),
@@ -553,11 +682,12 @@ def _load_from_disk_cache(base_addr: int, build_version: str) -> tuple[dict, dic
 def _load_from_history(base_addr: int, build_version: str) -> tuple[dict, dict, Optional[str]]:
     """Walk through offsets_cache_v1.json, _v2.json, ... and return the first
     one whose source_build_version matches `build_version`. Empty if none match
-    or pointer history is disabled."""
-    enabled, count = _pointer_history_settings()
-    if not enabled:
+    or only one dump is kept."""
+    count = _dump_keep()
+    if count <= 1:
         return {}, {}, None
-    for idx in range(1, count + 1):
+    # count includes the current dump, so there are count-1 older slots.
+    for idx in range(1, count):
         path = _history_path(idx)
         if not os.path.isfile(path):
             continue
@@ -632,17 +762,23 @@ def _known_names_from_disk_cache() -> tuple[dict[str, str], Optional[str]]:
 # ───────────────────────── public API ─────────────────────────
 
 def load_offsets(base_addr: int, build_version: str,
-                 user_flag_clean_names: Optional[set[str]] = None) -> tuple[dict, dict]:
-    """Load offsets via the 6-source fallback chain.
+                 user_flag_clean_names: Optional[set[str]] = None,
+                 reader=None, force_discovery: bool = False) -> tuple[dict, dict]:
+    """Load offsets via the fallback chain.
 
     user_flag_clean_names is ignored (kept for API compatibility); always loads
     full source map.
+
+    reader is the attached RobloxManager, threaded through so local discovery
+    can read the client's memory. Omit it and the local scan is skipped.
     """
     global _session_cache, _last_source_id, _last_baseline_stale, _last_source_build
-    if _session_cache is not None and _session_cache.get("base_addr") == base_addr:
+    if (not force_discovery and _session_cache is not None
+            and _session_cache.get("base_addr") == base_addr):
         return _session_cache["flags"], _session_cache["structs"]
 
-    flags, structs, source_build, source_id, baseline_stale = _load_chain(base_addr, build_version)
+    flags, structs, source_build, source_id, baseline_stale = _load_chain(
+        base_addr, build_version, reader=reader, force_discovery=force_discovery)
 
     _last_source_id = source_id or None
     _last_baseline_stale = baseline_stale
@@ -670,39 +806,32 @@ def load_offsets(base_addr: int, build_version: str,
 def load_known_flag_names() -> dict[str, str]:
     """Known-flag list for UI: name+type only, no process base required.
 
-    Uses the same fallback chain as load_offsets for body fetch, then disk
-    cache as a final fallback for the preset list.
-
-    Side effect: seeds `_last_source_build` / `_last_source_id` from whichever
-    source wins, so a startup that only ever calls this function still has an
-    honest "build the offsets target" answer before the first apply/attach.
-    Never clobbers a value already set by `load_offsets` — that path is
-    authoritative.
+    Reads the user's local self-dump disk cache first, falling back to the
+    bundled ``FFlags_baseline.hpp`` strictly for offline name/type discovery
+    before the first dump exists. Never calls external offset APIs and never
+    treats the bundled baseline's build tag as a live dump build.
     """
-    global _last_source_build, _last_source_id
-    body, source_id = _fetch_body_via_chain()
-    if body:
-        names = _parse_imtheo_known_names_only(body)
-        if len(names) >= MIN_VALID_FLAGS:
-            log(f"[+] Known names from {source_id}: {len(names)}", (100, 255, 100))
-            if _last_source_build is None:
-                build_version = _extract_imtheo_client_version(body)
-                if build_version:
-                    _last_source_build = build_version
-                if not _last_source_id:
-                    _last_source_id = source_id or None
-            return names
-        else:
-            log(f"[!] {source_id}: only {len(names)} names - falling back", (255, 200, 100))
+    global _last_source_build, _last_source_id, _last_baseline_stale
 
-    fallback, cache_build = _known_names_from_disk_cache()
-    if fallback:
-        log(f"[+] Known names from disk cache: {len(fallback)}", (255, 200, 100))
+    local, cache_build = _known_names_from_disk_cache()
+    if local:
+        log(f"[+] Known names from the local dump: {len(local)}", (100, 255, 100))
         if _last_source_build is None and cache_build:
             _last_source_build = cache_build
         if not _last_source_id:
             _last_source_id = SRC_DISK_CACHE
-        return fallback
+        return local
 
-    log("[!] No offset source returned a usable name list - UI search limited", (255, 100, 100))
+    body = offset_sources.read_bundled_baseline()
+    if body:
+        names = _parse_hpp_known_names_only(body)
+        if len(names) >= MIN_VALID_FLAGS:
+            log(f"[+] Known names from {SRC_BUNDLED} catalog: {len(names)}", (180, 220, 255))
+            if not _last_source_id:
+                _last_source_id = SRC_BUNDLED
+            _last_baseline_stale = True
+            return names
+        log(f"[!] {SRC_BUNDLED}: only {len(names)} names", (255, 200, 100))
+
+    log("[!] No local dump or catalog available - run Self-Dumper to populate flags", (255, 180, 100))
     return {}

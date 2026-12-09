@@ -1,6 +1,4 @@
 import os
-import subprocess
-import sys
 import json
 import requests
 from src.utils.logger import log
@@ -159,37 +157,4 @@ def perform_silent_update(exe_url, new_version):
 
 def apply_staged_update():
     """Legacy function - not needed with Inno Setup but kept for main.pyw compatibility."""
-    return False
-
-def update_fflags():
-    """Restored function for local scanning. Returns False in EXE mode as scripts aren't bundled."""
-    if getattr(sys, 'frozen', False):
-        return False
-        
-    log(f"[*] Executing Local FFlag Offset Scanner...", (100, 255, 255))
-    try:
-        import shutil
-        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        script_dir = os.path.join(base_dir, "Roblox FFlags Offset Finder")
-        script_path = os.path.join(script_dir, "fflag_discovery.py")
-        
-        if not os.path.exists(script_path):
-            return False
-            
-        process = subprocess.Popen(
-            [sys.executable, script_path, "--no-admin"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            cwd=script_dir
-        )
-        process.wait()
-        
-        generated_file = os.path.join(script_dir, "Offsets.h")
-        if os.path.exists(generated_file):
-            from src.utils.config import Config
-            shutil.copy(generated_file, str(Config.FFLAGS_FILE))
-            return True
-    except Exception as e:
-        log(f"[!] FFlag update failed: {e}", (255, 100, 100))
     return False
