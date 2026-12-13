@@ -122,22 +122,29 @@ def _format_mb(n: float) -> str:
 
 
 def _is_complete_player_build(build_dir: str) -> bool:
-    """True when a version folder has a non-empty player exe.
+    """True when a version folder has a non-empty player exe and populated content.
 
-    A leftover `version-{guid}/` from a crashed or cancelled install is not a
-    finished build. Treating it as already-present would skip the real
-    download forever.
+    A leftover `version-{guid}/` from a crashed or partial install (or one
+    whose `content/` tree exists with zero extracted files) is not a finished
+    build. Treating it as already-present would skip the real download forever.
     """
     if not build_dir or not os.path.isdir(build_dir):
         return False
+    has_exe = False
     for name in ("RobloxPlayerBeta.exe", "RobloxPlayer.exe"):
         exe = os.path.join(build_dir, name)
         try:
             if os.path.isfile(exe) and os.path.getsize(exe) > 0:
-                return True
+                has_exe = True
+                break
         except OSError:
             continue
-    return False
+    if not has_exe:
+        return False
+    content_dir = os.path.join(build_dir, "content")
+    if os.path.isdir(content_dir):
+        return any(files for _, _, files in os.walk(content_dir))
+    return True
 
 
 def _remove_leftover_build(path: str) -> Optional[str]:
@@ -345,10 +352,14 @@ def run_upgrade(target_guid: str, versions_root: str, cache_dirs: list,
                         "message": f"Failed to download {pkg['name']}."}
             try:
                 installer.extract_package(src, pkg["name"], build_root)
-            except ValueError:
+            except installer.UnmappedPackageError:
                 # Unknown package in the manifest: skip rather than abort, so a
                 # newly-added Roblox package doesn't break the whole install.
                 log(f"[!] Skipping unmapped package {pkg['name']}", (255, 200, 100))
+            except Exception as e:
+                log(f"[-] Failed to extract {pkg['name']}: {e}", (255, 100, 100))
+                return {"ok": False, "state": "error", "final_path": None,
+                        "message": f"Failed to extract {pkg['name']}: {e}"}
             if progress:
                 progress(i + 1, total, pkg["name"])
 

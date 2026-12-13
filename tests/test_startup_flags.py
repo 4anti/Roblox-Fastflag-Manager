@@ -200,3 +200,46 @@ def test_third_party_launch_build_does_not_block_when_stock_exists(tmp_path, mon
     assert bootstrap_launch.write_startup_flags("version-blox") is True
     # The bootstrapper's own settings stay untouched.
     assert not (blox / "ClientSettings" / "ClientAppSettings.json").exists()
+
+
+def test_json_flag_value_preserves_zero_and_one_numbers():
+    assert RobloxManager._json_flag_value(0) == "0"
+    assert RobloxManager._json_flag_value(1) == "1"
+    assert RobloxManager._json_flag_value("0") == "0"
+    assert RobloxManager._json_flag_value("1") == "1"
+    assert RobloxManager._json_flag_value(0.0) == "0.0"
+    assert RobloxManager._json_flag_value(1.0) == "1.0"
+    assert RobloxManager._json_flag_value(True) == "True"
+    assert RobloxManager._json_flag_value(False) == "False"
+    assert RobloxManager._json_flag_value("true") == "True"
+    assert RobloxManager._json_flag_value("false") == "False"
+
+
+def test_apply_fflags_json_keeps_int_zero_and_one_as_digits(tmp_path, monkeypatch):
+    _, local = _isolate_app(tmp_path, monkeypatch)
+    vdir = _mk_player(local, "version-abc")
+    Config.USER_FLAGS_FILE.write_text(json.dumps([
+        {"name": "DFIntDebugFRMQualityLevelOverride", "value": "0",
+         "type": "int", "enabled": True},
+        {"name": "FIntRenderShadowIntensity", "value": "1",
+         "type": "int", "enabled": True},
+        {"name": "FStringNumericTag", "value": "0",
+         "type": "string", "enabled": True},
+        {"name": "FFlagDebugDisplayFPS", "value": "1",
+         "type": "bool", "enabled": True},
+    ]), encoding="utf-8")
+
+    assert bootstrap_launch.write_startup_flags("version-abc") is True
+    data = _read(vdir / "ClientSettings" / "ClientAppSettings.json")
+    assert data == {
+        "DFIntDebugFRMQualityLevelOverride": "0",
+        "FIntRenderShadowIntensity": "1",
+        "FStringNumericTag": "0",
+        "FFlagDebugDisplayFPS": "True",
+    }
+    assert RobloxManager.clientapp_matches(vdir, {"DFIntDebugFRMQualityLevelOverride": 0}) is True
+    # Stale "False" on disk must not satisfy an int 0 expectation.
+    (vdir / "ClientSettings" / "ClientAppSettings.json").write_text(
+        json.dumps({"DFIntDebugFRMQualityLevelOverride": "False"}), encoding="utf-8"
+    )
+    assert RobloxManager.clientapp_matches(vdir, {"DFIntDebugFRMQualityLevelOverride": 0}) is False

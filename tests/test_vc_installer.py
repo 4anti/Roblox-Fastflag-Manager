@@ -61,3 +61,45 @@ def test_target_subdir_includes_libraries_and_redist():
     # bloxstraplabs/bloxstrap CommonAppData.cs.
     assert installer.target_subdir("Libraries.zip") == ""
     assert installer.target_subdir("redist.zip") == ""
+
+
+def test_extract_skips_root_marker_entries_py312_behavior(tmp_path, monkeypatch):
+    """Simulate Python 3.12's zipfile rejecting empty normalized names."""
+    z = tmp_path / "content-fonts.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("/", b"")
+        zf.writestr("./", b"")
+        zf.writestr("SourceSans.ttf", b"fontdata")
+
+    real_extract_member = zipfile.ZipFile._extract_member
+
+    def strict_py312_extract_member(self, member, targetpath, pwd):
+        info = member if isinstance(member, zipfile.ZipInfo) else self.getinfo(member)
+        cleaned = [p for p in info.filename.replace("\\", "/").split("/") if p not in ("", ".", "..")]
+        if not cleaned:
+            raise ValueError("Empty filename.")
+        return real_extract_member(self, member, targetpath, pwd)
+
+    monkeypatch.setattr(zipfile.ZipFile, "_extract_member", strict_py312_extract_member)
+
+    dest_root = tmp_path / "version-abc"
+    installer.extract_package(str(z), "content-fonts.zip", str(dest_root))
+    assert (dest_root / "content" / "fonts" / "SourceSans.ttf").read_bytes() == b"fontdata"
+
+
+def test_extract_rejects_parent_traversal(tmp_path):
+    import pytest
+    z = tmp_path / "shaders.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("../escape.bin", b"bad")
+    with pytest.raises(ValueError):
+        installer.extract_package(str(z), "shaders.zip", str(tmp_path / "dest"))
+
+
+def test_extract_unmapped_package_still_raises_value_error(tmp_path):
+    import pytest
+    z = tmp_path / "unknown.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("a.bin", b"x")
+    with pytest.raises(ValueError, match="unmapped package"):
+        installer.extract_package(str(z), "unknown.zip", str(tmp_path / "dest"))

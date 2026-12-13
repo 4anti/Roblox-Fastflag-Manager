@@ -47,6 +47,21 @@ _APPSETTINGS = (
 )
 
 
+class UnmappedPackageError(ValueError):
+    """Raised when a package name has no mapping in PACKAGE_DIRECTORY_MAP."""
+
+
+def _is_root_marker(member: zipfile.ZipInfo) -> bool:
+    """True for archive root/current-dir marker entries (e.g. '/', './', '\\').
+
+    Python 3.12's zipfile path sanitizer raises ValueError('Empty filename.') on
+    these entries, which real Roblox package zips include at the start.
+    """
+    raw = member.filename.replace("\\", "/")
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    return not parts and (member.is_dir() or member.file_size == 0)
+
+
 def target_subdir(package_name: str) -> Optional[str]:
     """Return the install subfolder for a package, or None if unknown."""
     return PACKAGE_DIRECTORY_MAP.get(package_name)
@@ -55,15 +70,21 @@ def target_subdir(package_name: str) -> Optional[str]:
 def extract_package(zip_path: str, package_name: str, dest_root: str) -> None:
     """Extract a package zip into its mapped subfolder under dest_root.
 
-    Raises ValueError for an unmapped package (callers must not extract blindly).
+    Raises UnmappedPackageError (subclass of ValueError) for an unmapped package.
     """
     sub = target_subdir(package_name)
     if sub is None:
-        raise ValueError(f"unmapped package: {package_name}")
+        raise UnmappedPackageError(f"unmapped package: {package_name}")
     out_dir = os.path.join(dest_root, *sub.split("/")) if sub else dest_root
     os.makedirs(out_dir, exist_ok=True)
     with zipfile.ZipFile(zip_path) as zf:
-        zf.extractall(out_dir)
+        for member in zf.infolist():
+            raw = member.filename.replace("\\", "/")
+            if ".." in raw.split("/"):
+                raise ValueError(f"unsafe archive entry in {package_name}: {member.filename}")
+            if _is_root_marker(member):
+                continue
+            zf.extract(member, out_dir)
 
 
 def write_appsettings(dest_root: str) -> None:

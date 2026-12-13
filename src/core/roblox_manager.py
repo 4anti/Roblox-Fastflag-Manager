@@ -240,16 +240,15 @@ class RobloxManager:
             os.path.join(local, "Plexity", "Versions")
         ]
         
+        from src.core.version_changer import fixer
         candidates = []
         for vdir_root in roots:
             if not os.path.isdir(vdir_root):
                 continue
             for d in os.listdir(vdir_root):
                 path = os.path.join(vdir_root, d)
-                if os.path.isdir(path):
-                    # Check for executables (Beta or standard)
-                    if any(os.path.exists(os.path.join(path, f)) for f in ["RobloxPlayerBeta.exe", "RobloxPlayer.exe"]):
-                        candidates.append(path)
+                if fixer._is_complete_player_build(path):
+                    candidates.append(path)
         
         # Also check current running process for an active path
         try:
@@ -445,15 +444,13 @@ class RobloxManager:
         is scoped to stock only; for a game launched by a third-party bootstrapper,
         FFM applies flags via live memory injection instead (never touching its
         files). Detection/injection still use get_all_roblox_version_dirs()."""
+        from src.core.version_changer import fixer
         root = RobloxManager.get_stock_versions_root()
         dirs = []
         if root and os.path.isdir(root):
             for d in os.listdir(root):
                 path = os.path.join(root, d)
-                if os.path.isdir(path) and any(
-                    os.path.exists(os.path.join(path, f))
-                    for f in ("RobloxPlayerBeta.exe", "RobloxPlayer.exe")
-                ):
+                if fixer._is_complete_player_build(path):
                     dirs.append(path)
         return dirs
 
@@ -592,11 +589,13 @@ class RobloxManager:
             return "True" if value else "False"
         if value is None:
             return ""
+        if isinstance(value, (int, float)):
+            return str(value)
         text = str(value)
         low = text.lower()
-        if low in ("true", "1", "yes"):
+        if low == "true":
             return "True"
-        if low in ("false", "0", "no"):
+        if low == "false":
             return "False"
         return text
 

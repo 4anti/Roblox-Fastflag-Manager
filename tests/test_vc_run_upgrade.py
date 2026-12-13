@@ -226,3 +226,89 @@ def test_run_upgrade_commit_collision_complete_is_already_present(tmp_path, monk
     assert result["state"] == "already_present"
     assert calls["n"] == 1
     assert os.path.isfile(os.path.join(str(versions_root), "version-new", "RobloxPlayerBeta.exe"))
+
+
+def test_complete_player_build_rejects_empty_content_folder(tmp_path):
+    broken = tmp_path / "broken"
+    (broken / "content" / "avatar").mkdir(parents=True)
+    (broken / "content" / "fonts").mkdir(parents=True)
+    (broken / "RobloxPlayerBeta.exe").write_bytes(b"MZ")
+    assert fixer._is_complete_player_build(str(broken)) is False
+
+    (broken / "content" / "fonts" / "font.ttf").write_bytes(b"ttf")
+    assert fixer._is_complete_player_build(str(broken)) is True
+
+
+def test_run_upgrade_replaces_build_with_empty_content_folder(tmp_path, monkeypatch):
+    versions_root = tmp_path / "Versions"
+    broken = versions_root / "version-new"
+    (broken / "content" / "textures").mkdir(parents=True)
+    (broken / "RobloxPlayerBeta.exe").write_bytes(b"MZ")
+    _stub_one_package_download(monkeypatch)
+
+    result = fixer.run_upgrade("version-new", str(versions_root), cache_dirs=[])
+    assert result["ok"] is True
+    assert result["state"] == "installed"
+    assert not (versions_root / "version-new" / "content" / "textures").exists()
+
+
+def test_run_upgrade_fails_on_real_extraction_value_error(tmp_path, monkeypatch):
+    versions_root = tmp_path / "Versions"
+    versions_root.mkdir()
+    pkgs = [{"name": "RobloxApp.zip", "md5": "x", "packed_size": 1, "size": 1}]
+    monkeypatch.setattr(fixer, "_get_manifest_packages", lambda guid: pkgs)
+    monkeypatch.setattr(downloader, "find_cached", lambda pkg, dirs: None)
+
+    def fake_download(pkg, guid, staging, cb=None):
+        p = os.path.join(staging, pkg["name"])
+        _make_zip(p)
+        return p
+
+    monkeypatch.setattr(downloader, "download_package", fake_download)
+
+    def boom_extract(_src, _name, _dest):
+        raise ValueError("Empty filename.")
+
+    monkeypatch.setattr(installer, "extract_package", boom_extract)
+
+    result = fixer.run_upgrade("version-new", str(versions_root), cache_dirs=[])
+    assert result["ok"] is False
+    assert result["state"] == "error"
+    assert not os.path.exists(os.path.join(str(versions_root), "version-new"))
+
+
+def test_run_upgrade_still_skips_unmapped_package(tmp_path, monkeypatch):
+    versions_root = tmp_path / "Versions"
+    versions_root.mkdir()
+    pkgs = [
+        {"name": "RobloxApp.zip", "md5": "x", "packed_size": 1, "size": 1},
+        {"name": "BrandNewRobloxPkg.zip", "md5": "y", "packed_size": 1, "size": 1},
+    ]
+    monkeypatch.setattr(fixer, "_get_manifest_packages", lambda guid: pkgs)
+    monkeypatch.setattr(downloader, "find_cached", lambda pkg, dirs: None)
+
+    def fake_download(pkg, guid, staging, cb=None):
+        p = os.path.join(staging, pkg["name"])
+        _make_zip(p)
+        return p
+
+    monkeypatch.setattr(downloader, "download_package", fake_download)
+
+    result = fixer.run_upgrade("version-new", str(versions_root), cache_dirs=[])
+    assert result["ok"] is True
+    assert result["state"] == "installed"
+
+
+def test_version_dir_discovery_skips_broken_empty_content_build(tmp_path, monkeypatch):
+    from src.core.roblox_manager import RobloxManager
+
+    local = tmp_path / "Local"
+    broken = local / "Roblox" / "Versions" / "version-broken"
+    (broken / "content" / "avatar").mkdir(parents=True)
+    (broken / "RobloxPlayerBeta.exe").write_bytes(b"MZ")
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(RobloxManager, "get_running_version_dir", staticmethod(lambda: None))
+
+    assert RobloxManager.get_writable_version_dirs() == []
+    assert RobloxManager.get_all_roblox_version_dirs() == []
+    assert RobloxManager.get_roblox_version_string() == "unknown"
