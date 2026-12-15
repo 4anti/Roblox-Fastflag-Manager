@@ -4,6 +4,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>FFlag Manager</title>
+        <link rel="stylesheet" href="holiday.css" />
         <style>
             /* === Reset & Variables === */
             *,
@@ -3226,6 +3227,15 @@
                 transition: background 0.2s;
                 z-index: 20;
                 flex-shrink: 0;
+                position: relative;
+            }
+            .resizer-h::after {
+                content: "";
+                position: absolute;
+                left: 0;
+                right: 0;
+                top: -4px;
+                bottom: -4px;
             }
             .resizer-h:hover,
             .resizer-h.active {
@@ -7931,23 +7941,35 @@
 
                 // Console Resizing
                 consoleResizer.addEventListener("mousedown", (e) => {
+                    e.preventDefault();
                     document.addEventListener("mousemove", resizeConsole);
                     document.addEventListener("mouseup", stopResizeConsole);
+                    window.addEventListener("blur", stopResizeConsole);
                     consoleResizer.classList.add("active");
                     document.body.style.cursor = "row-resize";
                 });
 
                 function resizeConsole(e) {
-                    const newHeight = window.innerHeight - e.clientY;
-                    if (newHeight > 100 && newHeight < 500) {
-                        consoleHeight = newHeight;
-                        consolePanel.style.height = newHeight + "px";
+                    if (isConsoleCollapsed) {
+                        isConsoleCollapsed = false;
+                        consolePanel.classList.remove("collapsed");
                     }
+                    const maxConsoleHeight = Math.min(
+                        500,
+                        Math.max(180, window.innerHeight - 245),
+                    );
+                    const newHeight = Math.max(
+                        100,
+                        Math.min(maxConsoleHeight, window.innerHeight - e.clientY),
+                    );
+                    consoleHeight = newHeight;
+                    consolePanel.style.height = newHeight + "px";
                 }
 
                 function stopResizeConsole() {
                     document.removeEventListener("mousemove", resizeConsole);
                     document.removeEventListener("mouseup", stopResizeConsole);
+                    window.removeEventListener("blur", stopResizeConsole);
                     consoleResizer.classList.remove("active");
                     document.body.style.cursor = "default";
                     saveLayout();
@@ -8033,6 +8055,8 @@
                 if (theme === "prism") theme = "neko";
                 if (theme === "pitch") theme = "bw";
                 currentTheme = theme;
+                // Keep the saved skin while the seasonal layers use the base editor.
+                if (document.body.classList.contains("winter")) theme = "premium";
 
                 // Remove existing theme classes
                 document.body.classList.remove(
@@ -8120,7 +8144,7 @@
                 if (save) {
                     saveLayout();
                     if (window.pywebview && pywebview.api) {
-                        pywebview.api.set_ui_theme(theme);
+                        pywebview.api.set_ui_theme(currentTheme);
                     }
                 }
               } catch (e) {
@@ -8268,6 +8292,7 @@
 
                 // Fade in the app
                 if (root) root.style.opacity = "1";
+                window.dispatchEvent(new Event("ffm-editor-ready"));
 
                 // Fade out the loader
                 screen.style.opacity = "0";
@@ -9827,6 +9852,7 @@
                 try {
                     const s = await pywebview.api.get_settings();
                     promoDismissed = s.promo_dismissed === true;
+                    window.holidayPreferences = s.holiday || {};
                     document.getElementById("auto-apply-toggle").checked =
                         s.auto_apply;
                     document.getElementById("settings-auto-apply").checked =
@@ -14403,5 +14429,8 @@
                 }
             }
         </script>
+        <script src="holiday-effects.js"></script>
+        <script src="holiday-season.js"></script>
+        <script src="holiday-app.js"></script>
     </body>
 </html>

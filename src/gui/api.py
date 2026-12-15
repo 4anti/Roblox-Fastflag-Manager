@@ -373,6 +373,29 @@ def _slot_verdict(exists, disp, rect_w, rect_h, frames, fr_w, fr_h):
     return "OK (iframe rendered — if you still see blank, ad network is empty or blocked)"
 
 
+def _holiday_preferences(value):
+    """Keep the two most recent seasonal letter receipts and display choices."""
+    if not isinstance(value, dict):
+        raise ValueError("Expected a holiday preferences object")
+    prefs = {}
+    for field in ("lights", "snow", "ice", "wind", "sound"):
+        if isinstance(value.get(field), bool):
+            prefs[field] = value[field]
+    if value.get("quality") in ("Auto", "Eco", "Balanced", "Cinematic"):
+        prefs["quality"] = value["quality"]
+    if type(value.get("amount")) is int:
+        prefs["amount"] = max(0, min(value["amount"], 100))
+    if type(value.get("disabledYear")) is int and 2000 <= value["disabledYear"] <= 9999:
+        prefs["disabledYear"] = value["disabledYear"]
+    for field in ("dec", "jan"):
+        receipt = value.get(field)
+        if isinstance(receipt, str):
+            year, _, state = receipt.partition(":")
+            if len(year) == 4 and year.isdecimal() and state in ("seen", "read"):
+                prefs[field] = receipt
+    return prefs
+
+
 class Api:
     def set_hotkeys_inhibited(self, inhibited):
         if hasattr(self, 'flag_manager') and self.flag_manager:
@@ -1283,6 +1306,7 @@ class Api:
             'history_limit': self.settings.get('history_limit', 20),
             'enforcement_mode': self.settings.get('enforcement_mode', 'turbo'),
             'ui_theme': self.settings.get('ui_theme', 'premium'),
+            'holiday': self.settings.get('holiday', {}),
             'sidebar_width': self.settings.get('sidebar_width', 240),
             'console_height': self.settings.get('console_height', 180),
             'sidebar_collapsed': self.settings.get('sidebar_collapsed', False),
@@ -1322,6 +1346,7 @@ class Api:
     # speeds, petal toggle). Allowlisted so the frontend can't write arbitrary
     # keys; each value is coerced/clamped at this boundary.
     _SAVE_SETTING_VALIDATORS = {
+        'holiday': _holiday_preferences,
         'matrix_speed': lambda v: max(1, min(int(v), 10)),
         'cherry_petal_speed': lambda v: max(1, min(int(v), 10)),
         'cherry_petals_enabled': lambda v: bool(v),

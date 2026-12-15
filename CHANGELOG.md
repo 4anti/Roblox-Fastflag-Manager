@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.3] - 2026-12-15
+
+### Added
+
+- **Winter Wonderland seasonal theme (Dec 15 – Jan 15):** Automatically activates
+  for the holiday season in both dark and light modes and restores your usual
+  theme afterward, with interactive snowdrifts you can sweep off by holding
+  left-click, mouse-reactive RGB holiday lights, frosted translucent titlebar
+  and Output glass, moonlit mountains and forest, dark-mode Santa sleigh and
+  shooting star, festive Santa hats on the brand and About avatar, and one-time
+  animated December & January letters.
+- **Holiday Experience settings:** Added controls under **Settings →
+  Application** to toggle the seasonal theme, graphics quality (`Auto`, `Eco`,
+  `Balanced`, `Cinematic`), snowfall intensity, lights, interactive snow,
+  frosted glass, mouse physics, ambient audio, and letter/intro replay, saved
+  via the standard settings API.
+
+### Improved
+
+- **Bold Type readability & crisp borders:** Applied semi-bold flag typography
+  with subtle contrast shadows across dark and light winter modes along with
+  sharper panel, card, input, and row borders.
+- **Compact layout & Output resizing:** Simplified snow and sky placement on
+  compact windows (`800×600`) so flag values and header controls stay clear and
+  untruncated, and made the Output panel divider reliably draggable across
+  both expanded and collapsed states without triggering accidental text selection.
+
 ## [4.3.2] - 2026-12-13
 
 ### Fixed
